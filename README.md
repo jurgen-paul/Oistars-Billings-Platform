@@ -1,11 +1,50 @@
-<div align="center">
+# Oistars Billing & Automated Invoicing App
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+![Billing App Banner](app/src/main/res/drawable/img_billing_banner_1786298580408.jpg)
 
-  <h1>Built with AI Studio</h2>
+An Android application built with **Kotlin** and **Jetpack Compose**, featuring a modern **Sleek Interface** design theme (`#386B1F` organic forest green, `#D7E8CD` soft sage containers, `#FBFDF8` light background, pill chips, and smooth rounded cards).
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+---
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## 🌟 Key Features
 
-</div>
+### 1. Validated Invoice Generation Form (`CreateInvoiceDialog.kt`)
+* **Customer Selection & Direct Entry**:
+  * Select existing clients from a dropdown menu.
+  * Toggle **New Customer Mode** to enter customer details directly inline with real-time field validation (Name minimum length, Email format validation).
+* **Payment Terms & Due Dates**:
+  * Input custom payment terms in days with integer validation (1–365 days) and instant due date display.
+* **Dynamic Line Items & Amount Validation**:
+  * Add multiple products or services dynamically.
+  * Validation for item title, positive unit price ($), positive quantity, and non-negative tax percentage (%).
+  * Real-time calculation per item total.
+* **Live Billing Breakdown**:
+  * Dynamic calculation of Subtotal, Estimated Tax, and Grand Total Amount Payable.
+* **Automated Recurring Schedules**:
+  * Toggle automated recurring invoicing (Weekly, Bi-weekly, Monthly, Annual).
+* **Interactive Form Validation Banner**:
+  * Clear visual feedback with red error borders, supporting helper text, and error banner if inputs are invalid.
+  * Form submit button disabled until all customer and billing amount criteria pass validation.
+
+### 2. Sleek Interface Theme
+* **Forest Green Accent (`#386B1F`)**: Strong visual identity for call-to-action buttons, active states, and totals.
+* **Soft Sage Containers (`#D7E8CD`)**: Gentle background highlights for metrics, card headers, and summary sections.
+* **Spacious Layouts**: 24dp/28dp rounded surfaces, pill-shaped filter chips, and clean Material 3 typography.
+
+---
+
+## 📱 Tech Stack & Architecture
+
+* **Framework**: Jetpack Compose & Material Design 3
+* **Language**: Kotlin
+* **Architecture**: MVVM with Kotlin Flow & StateFlow
+* **Data Layer**: Room Local Database with DAO pattern
+* **Image Assets**: Native Android Drawable Resources
+
+---
+
+## 🚀 Getting Started
+
+1. Open project in Android Studio or AI Studio Build.
+2. Build and run on target device or streaming emulator.
+3. Tap **+ Create Invoice** floating action button to launch the validated invoice input form.

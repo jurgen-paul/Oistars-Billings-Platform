@@ -1,0 +1,346 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.AppDatabase
+import com.example.data.model.*
+import com.example.data.repository.BillingRepository
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+data class BillingMetrics(
+    val totalRevenue: Double = 0.0,
+    val outstandingAmount: Double = 0.0,
+    val overdueAmount: Double = 0.0,
+    val mrr: Double = 0.0,
+    val paidCount: Int = 0,
+    val pendingCount: Int = 0,
+    val overdueCount: Int = 0
+)
+
+class BillingViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repository: BillingRepository
+
+    init {
+        val db = AppDatabase.getDatabase(application)
+        repository = BillingRepository(
+            clientDao = db.clientDao(),
+            productDao = db.productDao(),
+            invoiceDao = db.invoiceDao(),
+            invoiceItemDao = db.invoiceItemDao(),
+            paymentDao = db.paymentDao(),
+            billingRuleDao = db.billingRuleDao()
+        )
+
+        // Seed sample data if database is brand new
+        viewModelScope.launch {
+            repository.seedInitialDataIfEmpty()
+        }
+    }
+
+    val clients: StateFlow<List<Client>> = repository.allClients
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val products: StateFlow<List<ProductService>> = repository.allProducts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val invoices: StateFlow<List<Invoice>> = repository.allInvoices
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val payments: StateFlow<List<PaymentTransaction>> = repository.allPayments
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val rules: StateFlow<List<AutomatedBillingRule>> = repository.allRules
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _statusFilter = MutableStateFlow("All")
+    val statusFilter: StateFlow<String> = _statusFilter.asStateFlow()
+
+    private val _isGenerating = MutableStateFlow(false)
+    val isGenerating: StateFlow<Boolean> = _isGenerating.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _selectedInvoice = MutableStateFlow<Invoice?>(null)
+    val selectedInvoice: StateFlow<Invoice?> = _selectedInvoice.asStateFlow()
+
+    val selectedInvoiceItems: StateFlow<List<InvoiceItem>> = _selectedInvoice
+        .flatMapLatest { inv ->
+            if (inv != null) repository.getInvoiceItems(inv.id)
+            else flowOf(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val filteredInvoices: StateFlow<List<Invoice>> = combine(
+        invoices,
+        _searchQuery,
+        _statusFilter
+    ) { list, query, filter ->
+        list.filter { invoice ->
+            val matchesSearch = query.isBlank() ||
+                    invoice.invoiceNumber.contains(query, ignoreCase = true) ||
+                    invoice.clientName.contains(query, ignoreCase = true) ||
+                    invoice.clientEmail.contains(query, ignoreCase = true)
+
+            val matchesFilter = when (filter) {
+                "All" -> true
+                "Draft" -> invoice.status == "Draft"
+                "Sent" -> invoice.status == "Sent"
+                "Paid" -> invoice.status == "Paid"
+                "Overdue" -> invoice.status == "Overdue"
+                "Recurring" -> invoice.isRecurring
+                else -> true
+            }
+
+            matchesSearch && matchesFilter
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val metrics: StateFlow<BillingMetrics> = combine(invoices, rules) { invList, ruleList ->
+        var totalRev = 0.0
+        var outstanding = 0.0
+        var overdue = 0.0
+        var paidCount = 0
+        var pendingCount = 0
+        var overdueCount = 0
+
+        for (inv in invList) {
+            when (inv.status) {
+                "Paid" -> {
+                    totalRev += inv.totalAmount
+                    paidCount++
+                }
+                "Sent", "Processing", "Draft" -> {
+                    outstanding += (inv.totalAmount - inv.amountPaid)
+                    pendingCount++
+                }
+                "Overdue" -> {
+                    overdue += (inv.totalAmount - inv.amountPaid)
+                    outstanding += (inv.totalAmount - inv.amountPaid)
+                    overdueCount++
+                }
+            }
+        }
+
+        var mrrVal = 0.0
+        for (rule in ruleList) {
+            if (rule.isActive) {
+                val monthlyEq = when (rule.frequency) {
+                    "Weekly" -> rule.amount * 4.33
+                    "Bi-weekly" -> rule.amount * 2.16
+                    "Monthly" -> rule.amount
+                    "Quarterly" -> rule.amount / 3.0
+                    "Annual" -> rule.amount / 12.0
+                    else -> rule.amount
+                }
+                mrrVal += monthlyEq
+            }
+        }
+
+        BillingMetrics(
+            totalRevenue = totalRev,
+            outstandingAmount = outstanding,
+            overdueAmount = overdue,
+            mrr = mrrVal,
+            paidCount = paidCount,
+            pendingCount = pendingCount,
+            overdueCount = overdueCount
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BillingMetrics())
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun setStatusFilter(filter: String) {
+        _statusFilter.value = filter
+    }
+
+    fun selectInvoice(invoice: Invoice?) {
+        _selectedInvoice.value = invoice
+    }
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
+    fun triggerAutoBilling() {
+        viewModelScope.launch {
+            _isGenerating.value = true
+            try {
+                val count = repository.triggerAutomatedInvoiceGeneration()
+                _toastMessage.value = "Automated engine generated $count invoices & processed auto-debits!"
+            } catch (e: Exception) {
+                _toastMessage.value = "Error triggering auto-billing: ${e.localizedMessage}"
+            } finally {
+                _isGenerating.value = false
+            }
+        }
+    }
+
+    fun createInvoice(
+        client: Client,
+        dueDateDays: Int,
+        items: List<Pair<ProductService, Double>>, // Product and quantity
+        isRecurring: Boolean,
+        recurringInterval: String,
+        notes: String
+    ) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val invNumber = "INV-2026-${(100..999).random()}"
+
+            var subtotal = 0.0
+            var totalTax = 0.0
+
+            val lineItems = items.map { (prod, qty) ->
+                val lineTotalBeforeTax = prod.unitPrice * qty
+                val tax = lineTotalBeforeTax * (prod.defaultTaxRate / 100.0)
+                subtotal += lineTotalBeforeTax
+                totalTax += tax
+
+                InvoiceItem(
+                    invoiceId = 0,
+                    itemTitle = prod.title,
+                    quantity = qty,
+                    unitPrice = prod.unitPrice,
+                    taxRate = prod.defaultTaxRate,
+                    totalPrice = lineTotalBeforeTax + tax
+                )
+            }
+
+            val grandTotal = subtotal + totalTax
+
+            val invoice = Invoice(
+                invoiceNumber = invNumber,
+                clientId = client.id,
+                clientName = client.companyName.ifBlank { client.name },
+                clientEmail = client.email,
+                issueDate = now,
+                dueDate = now + (dueDateDays * 24 * 60 * 60 * 1000L),
+                status = "Sent",
+                subtotal = subtotal,
+                taxAmount = totalTax,
+                totalAmount = grandTotal,
+                amountPaid = 0.0,
+                isRecurring = isRecurring,
+                recurringInterval = recurringInterval,
+                notes = notes
+            )
+
+            repository.createInvoiceWithItems(invoice, lineItems)
+            _toastMessage.value = "Invoice $invNumber created for ${client.name}!"
+        }
+    }
+
+    fun recordManualPayment(invoice: Invoice, amount: Double, method: String) {
+        viewModelScope.launch {
+            val payment = PaymentTransaction(
+                transactionRef = "TXN-${UUID.randomUUID().toString().take(8).uppercase()}",
+                invoiceId = invoice.id,
+                invoiceNumber = invoice.invoiceNumber,
+                clientName = invoice.clientName,
+                amount = amount,
+                paymentMethod = method,
+                status = "Succeeded",
+                timestamp = System.currentTimeMillis(),
+                gatewayLog = "Payment recorded manually via Oistars Billing Console"
+            )
+            repository.recordPayment(payment)
+            _toastMessage.value = "Payment of $${String.format("%.2f", amount)} recorded for ${invoice.invoiceNumber}!"
+        }
+    }
+
+    fun simulateIncomingWebhookPayment() {
+        viewModelScope.launch {
+            val pendingList = invoices.value.filter { it.status == "Sent" || it.status == "Overdue" }
+            if (pendingList.isEmpty()) {
+                _toastMessage.value = "No pending invoices to settle via webhook simulation."
+                return@launch
+            }
+            val targetInvoice = pendingList.random()
+            val remaining = targetInvoice.totalAmount - targetInvoice.amountPaid
+
+            val payment = PaymentTransaction(
+                transactionRef = "STRIPE-HOOK-${(100000..999999).random()}",
+                invoiceId = targetInvoice.id,
+                invoiceNumber = targetInvoice.invoiceNumber,
+                clientName = targetInvoice.clientName,
+                amount = remaining,
+                paymentMethod = "Stripe Live Webhook",
+                status = "Succeeded",
+                timestamp = System.currentTimeMillis(),
+                gatewayLog = "Live event: invoice.payment_succeeded payload parsed & verified"
+            )
+            repository.recordPayment(payment)
+            _toastMessage.value = "Webhook event received! Invoice ${targetInvoice.invoiceNumber} paid in full ($${String.format("%.2f", remaining)})."
+        }
+    }
+
+    fun addClient(name: String, company: String, email: String, phone: String, address: String) {
+        viewModelScope.launch {
+            val newClient = Client(
+                name = name,
+                companyName = company,
+                email = email,
+                phone = phone,
+                address = address
+            )
+            repository.addClient(newClient)
+            _toastMessage.value = "Client '$name' added successfully!"
+        }
+    }
+
+    fun addProduct(title: String, description: String, unitPrice: Double, unitType: String, taxRate: Double) {
+        viewModelScope.launch {
+            val product = ProductService(
+                title = title,
+                description = description,
+                unitPrice = unitPrice,
+                unitType = unitType,
+                defaultTaxRate = taxRate
+            )
+            repository.addProduct(product)
+            _toastMessage.value = "Product '$title' added to catalog!"
+        }
+    }
+
+    fun addAutomatedRule(client: Client, serviceTitle: String, amount: Double, frequency: String, autoCharge: Boolean) {
+        viewModelScope.launch {
+            val rule = AutomatedBillingRule(
+                ruleName = "${client.companyName} $frequency Billing",
+                clientId = client.id,
+                clientName = client.companyName.ifBlank { client.name },
+                serviceTitle = serviceTitle,
+                amount = amount,
+                frequency = frequency,
+                nextRunDate = System.currentTimeMillis() + (30 * 24 * 60 * 60 * 1000L),
+                isActive = true,
+                autoCharge = autoCharge
+            )
+            repository.addBillingRule(rule)
+            _toastMessage.value = "Automated rule created for ${client.name}!"
+        }
+    }
+
+    fun toggleRuleActive(rule: AutomatedBillingRule) {
+        viewModelScope.launch {
+            repository.updateBillingRule(rule.copy(isActive = !rule.isActive))
+            _toastMessage.value = "Rule '${rule.ruleName}' ${if (!rule.isActive) "activated" else "paused"}."
+        }
+    }
+
+    fun deleteRule(rule: AutomatedBillingRule) {
+        viewModelScope.launch {
+            repository.deleteBillingRule(rule)
+            _toastMessage.value = "Rule deleted."
+        }
+    }
+}

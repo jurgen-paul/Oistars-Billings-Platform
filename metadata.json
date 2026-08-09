@@ -1,0 +1,6 @@
+{
+  "name": "Oistars Billings Platform",
+  "description": "Small business billing platform with automated invoice generation and real-time payment tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

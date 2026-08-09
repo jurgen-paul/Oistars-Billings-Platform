@@ -7,12 +7,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Payment
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -21,6 +25,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.Invoice
 import com.example.data.model.InvoiceItem
+import com.example.ui.theme.SleekBorderLight
+import com.example.ui.theme.SleekForestGreen
+import com.example.util.PdfInvoiceExporter
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -31,6 +38,7 @@ fun InvoiceDetailDialog(
     onDismiss: () -> Unit,
     onRecordPayment: (Double, String) -> Unit
 ) {
+    val context = LocalContext.current
     var showPaymentForm by remember { mutableStateOf(false) }
     var payAmount by remember { mutableStateOf((invoice.totalAmount - invoice.amountPaid).toString()) }
     var selectedMethod by remember { mutableStateOf("Credit Card") }
@@ -126,6 +134,53 @@ fun InvoiceDetailDialog(
                                     )
                                 }
                                 StatusChip(status = invoice.status)
+                            }
+                        }
+                    }
+
+                    // Export PDF & Email Actions Row
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    PdfInvoiceExporter.exportAndSharePdf(context, invoice, items)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("export_pdf_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PictureAsPdf,
+                                    contentDescription = "Export PDF",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Export PDF", fontWeight = FontWeight.Bold)
+                            }
+
+                            Button(
+                                onClick = {
+                                    PdfInvoiceExporter.sendInvoiceByEmail(context, invoice, items)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("send_email_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Email,
+                                    contentDescription = "Send Email",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Send by Mail", fontWeight = FontWeight.Bold)
                             }
                         }
                     }

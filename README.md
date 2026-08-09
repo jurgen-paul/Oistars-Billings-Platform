@@ -26,7 +26,15 @@ An Android application built with **Kotlin** and **Jetpack Compose**, featuring 
   * Clear visual feedback with red error borders, supporting helper text, and error banner if inputs are invalid.
   * Form submit button disabled until all customer and billing amount criteria pass validation.
 
-### 2. Sleek Interface Theme
+### 2. PDF Export & Email Sharing (`PdfInvoiceExporter.kt`)
+* **A4 PDF Document Generation**:
+  * Native PDF canvas generation featuring brand headers, invoice number badge, issue/due dates, client details, itemized service table, and total summary box.
+* **Direct Email Sharing**:
+  * One-tap **Send by Mail** button triggers `Intent.ACTION_SEND` with pre-filled recipient email, subject, body summary, and attached PDF via Android `FileProvider`.
+* **PDF Document Export**:
+  * Export PDF documents directly to cache/sharing dialog for local saving or external app distribution.
+
+### 3. Sleek Interface Theme
 * **Forest Green Accent (`#386B1F`)**: Strong visual identity for call-to-action buttons, active states, and totals.
 * **Soft Sage Containers (`#D7E8CD`)**: Gentle background highlights for metrics, card headers, and summary sections.
 * **Spacious Layouts**: 24dp/28dp rounded surfaces, pill-shaped filter chips, and clean Material 3 typography.

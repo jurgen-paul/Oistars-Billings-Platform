@@ -71,6 +71,13 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
     private val _selectedInvoice = MutableStateFlow<Invoice?>(null)
     val selectedInvoice: StateFlow<Invoice?> = _selectedInvoice.asStateFlow()
 
+    private val _selectedClientForDetail = MutableStateFlow<Client?>(null)
+    val selectedClientForDetail: StateFlow<Client?> = _selectedClientForDetail.asStateFlow()
+
+    fun selectClientForDetail(client: Client?) {
+        _selectedClientForDetail.value = client
+    }
+
     val selectedInvoiceItems: StateFlow<List<InvoiceItem>> = _selectedInvoice
         .flatMapLatest { inv ->
             if (inv != null) repository.getInvoiceItems(inv.id)
@@ -295,6 +302,26 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
             )
             repository.addClient(newClient)
             _toastMessage.value = "Client '$name' added successfully!"
+        }
+    }
+
+    fun updateClient(client: Client) {
+        viewModelScope.launch {
+            repository.updateClient(client)
+            if (_selectedClientForDetail.value?.id == client.id) {
+                _selectedClientForDetail.value = client
+            }
+            _toastMessage.value = "Client '${client.name}' details updated!"
+        }
+    }
+
+    fun deleteClient(client: Client) {
+        viewModelScope.launch {
+            repository.deleteClient(client)
+            if (_selectedClientForDetail.value?.id == client.id) {
+                _selectedClientForDetail.value = null
+            }
+            _toastMessage.value = "Client '${client.name}' deleted."
         }
     }
 

@@ -34,7 +34,19 @@ An Android application built with **Kotlin** and **Jetpack Compose**, featuring 
 * **PDF Document Export**:
   * Export PDF documents directly to cache/sharing dialog for local saving or external app distribution.
 
-### 3. Sleek Interface Theme
+### 3. Client Management Module (`ClientsScreen.kt` & `ClientDetailDialog.kt`)
+* **Client Directory & Saving**:
+  * Save client profiles including contact name, company/organization name, billing email, phone number, address, and preferred currency.
+  * Search clients by name, company, email, or phone.
+* **Total Billed & Financial Tracking**:
+  * Live calculated metrics per client showing Total Billed ($), Total Paid ($), and Outstanding Balance ($).
+* **Detailed Client Profile & Payment History**:
+  * Dedicated Client Detail Dialog featuring financial summary cards.
+  * **Invoices Tab**: Complete history of all invoices issued to the client with live status indicators and direct navigation to invoice details / PDF generation.
+  * **Payments Tab**: Itemized timeline of all incoming payment transactions (Transaction Ref, Payment Method, Amount, Date, Status).
+  * **Edit Client Details**: Built-in editor to update client contact information and billing details.
+
+### 4. Sleek Interface Theme
 * **Forest Green Accent (`#386B1F`)**: Strong visual identity for call-to-action buttons, active states, and totals.
 * **Soft Sage Containers (`#D7E8CD`)**: Gentle background highlights for metrics, card headers, and summary sections.
 * **Spacious Layouts**: 24dp/28dp rounded surfaces, pill-shaped filter chips, and clean Material 3 typography.

@@ -196,8 +196,13 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
                 3 -> ClientsScreen(
                     clients = clients,
                     products = products,
+                    allInvoices = invoices,
+                    allPayments = payments,
                     onOpenAddClient = { showCreateClientDialog = true },
-                    onOpenAddProduct = { showCreateProductDialog = true }
+                    onOpenAddProduct = { showCreateProductDialog = true },
+                    onUpdateClient = { viewModel.updateClient(it) },
+                    onDeleteClient = { viewModel.deleteClient(it) },
+                    onSelectInvoice = { viewModel.selectInvoice(it) }
                 )
                 4 -> AutoBillingScreen(
                     rules = rules,

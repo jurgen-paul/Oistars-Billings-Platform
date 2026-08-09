@@ -49,6 +49,10 @@ class BillingRepository(
 
     suspend fun addClient(client: Client): Long = clientDao.insertClient(client)
 
+    suspend fun updateClient(client: Client) = clientDao.updateClient(client)
+
+    suspend fun deleteClient(client: Client) = clientDao.deleteClient(client)
+
     suspend fun addProduct(product: ProductService): Long = productDao.insertProduct(product)
 
     suspend fun addBillingRule(rule: AutomatedBillingRule): Long = billingRuleDao.insertRule(rule)

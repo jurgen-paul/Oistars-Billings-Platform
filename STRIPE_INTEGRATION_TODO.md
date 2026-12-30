@@ -1,5 +1,11 @@
 # Stripe Integration TODO
 
+> **Current flow (replaces older notes below):** set `ADMIN_API_KEY` in `server/.env` and type it into the app.
+> The app registers each invoice via `POST /api/invoices`; the payer opens `checkout.html?token=...`.
+> Prices come from the registered invoice, not from a Price ID. Webhook events needed:
+> `checkout.session.completed` and `checkout.session.async_payment_succeeded`.
+> Tap **Pay with Stripe** again to pull a confirmed payment into the app. The FastAPI backend was removed.
+
 This file is the single source of truth for completing your **Stripe Embedded Checkout Form** integration across the Node.js server (`server/`) and the Android app (`app/`).
 
 ---
@@ -116,23 +122,6 @@ Copy the printed `whsec_...` value into `server/.env` as `STRIPE_WEBHOOK_SECRET`
   4. Replace the local `server/.payout-account.json` file persistence with your production database before deploying to multiple instances.
   5. Subscribe your webhook endpoint to `account.updated`, `payout.paid`, and `payout.failed`.
 - For **single-business direct payouts** (no Connect accounts), you can configure the IBAN payout bank account directly in the Stripe Dashboard under **Settings → Bank accounts and scheduling**.
-
-### 7. Optional Python FastAPI Hosted Checkout Backend
-- [backend/main.py](backend/main.py) — FastAPI endpoint `POST /create-checkout-session` using `StripeClient` with `integration_identifier: "web_checkout_qzvtkmra"` returning `{"url": session.url}` (hosted Stripe Checkout).
-- [backend/requirements.txt](backend/requirements.txt) & [backend/.env.example](backend/.env.example) — server-only variables (`STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `APP_URL`).
-- Run locally:
-  ```bash
-  cd backend
-  pip install -r requirements.txt
-  uvicorn main:app --host 0.0.0.0 --port 8000
-  ```
-- The Android client automatically handles both `{"url": "..."}` (FastAPI hosted Checkout, strictly validated to `https://*.stripe.com`) and `{"client_secret": "..."}` (Node.js embedded form in `server/server.js`).
-
-### 8. Next Steps
-- Replace `price_...` with real Price IDs (or dynamically map invoice amounts/items to Stripe Prices or inline `price_data` for one-time invoices).
-- Connect `checkout.session.completed` in `server/server.js` to your persistent database to mark invoices as `Paid`, record the transaction ID, and trigger fulfillment/receipt emails.
-- Restrict access/origin and add authentication to `POST /create-checkout-session`, `POST /api/create-checkout-session`, `POST /api/payout/onboarding-link`, `POST /api/payout/iban`, and `POST /api/payout/dashboard-link` before exposing the server publicly.
-- If you want in-app deep linking back from `return.html` or `payout-return.html` to Oistars Billing, add an Android App Link / intent filter matching your hosted return URL.
 
 ### Resources
 - Stripe Support: https://support.stripe.com

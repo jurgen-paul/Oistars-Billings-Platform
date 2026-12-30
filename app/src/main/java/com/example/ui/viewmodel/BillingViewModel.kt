@@ -6,10 +6,17 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppDatabase
 import com.example.data.model.*
+import com.example.data.repository.AccountSettings
+import com.example.data.repository.AccountSettingsRepository
 import com.example.data.repository.BillingRepository
+import com.example.data.repository.PayoutRepository
+import com.example.data.repository.PayoutResult
+import com.example.data.repository.StripePayoutRepository
+import com.example.data.repository.ThemeMode
+import com.example.util.BackendAuth
+import com.example.util.GoogleFormHelper
 import com.example.util.PayoutStatus
 import com.example.util.StripeCheckoutClient
-import com.example.util.StripePayoutClient
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -27,8 +34,11 @@ data class BillingMetrics(
 class BillingViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository: BillingRepository
+    private val payoutRepository: PayoutRepository = StripePayoutRepository(application)
+    private val accountSettingsRepository = AccountSettingsRepository(application)
 
     init {
+        BackendAuth.current = BackendAuth.key(application).orEmpty()
         val db = AppDatabase.getDatabase(application)
         repository = BillingRepository(
             clientDao = db.clientDao(),
@@ -86,6 +96,85 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
 
     private val _payoutError = MutableStateFlow<String?>(null)
     val payoutError: StateFlow<String?> = _payoutError.asStateFlow()
+
+    private val _payoutSuccessMessage = MutableStateFlow<String?>(null)
+    val payoutSuccessMessage: StateFlow<String?> = _payoutSuccessMessage.asStateFlow()
+
+    private val _hasBackendKey = MutableStateFlow(BackendAuth.key(application).orEmpty().isNotBlank())
+    val hasBackendKey: StateFlow<Boolean> = _hasBackendKey.asStateFlow()
+
+    val accountSettings: StateFlow<AccountSettings> = accountSettingsRepository.settings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AccountSettings())
+
+    fun saveAccountProfile(
+        companyName: String,
+        ownerName: String,
+        ownerEmail: String,
+        defaultCurrency: String,
+        acceptedTerms: Boolean
+    ) {
+        viewModelScope.launch {
+            accountSettingsRepository.saveProfile(
+                companyName = companyName,
+                ownerName = ownerName,
+                ownerEmail = ownerEmail,
+                defaultCurrency = defaultCurrency,
+                acceptedTerms = acceptedTerms
+            )
+            _toastMessage.value = "Account settings saved."
+        }
+    }
+
+    fun updateThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            accountSettingsRepository.updateThemeMode(mode)
+        }
+    }
+
+    fun saveGoogleFormUrl(url: String) {
+        viewModelScope.launch {
+            val trimmed = url.trim()
+            if (trimmed.isNotEmpty() && !GoogleFormHelper.isValidGoogleFormUrl(trimmed)) {
+                _toastMessage.value = "Enter a valid https://docs.google.com/forms/... or https://forms.gle/... link."
+                return@launch
+            }
+            accountSettingsRepository.saveGoogleFormUrl(trimmed)
+            _toastMessage.value = if (trimmed.isEmpty()) "Google Form link removed." else "Google Form link saved."
+        }
+    }
+
+    fun openGoogleForm(context: Context, url: String) {
+        GoogleFormHelper.openForm(context, url)
+            .onFailure { _toastMessage.value = it.message ?: "Unable to open Google Form." }
+    }
+
+    fun shareGoogleForm(context: Context, url: String) {
+        GoogleFormHelper.shareFormLink(context, url, accountSettings.value.companyName)
+            .onFailure { _toastMessage.value = it.message ?: "Unable to share Google Form." }
+    }
+
+    val isPayoutBackendConfigured: Boolean
+        get() = payoutRepository.isBackendConfigured()
+
+    val supportedPayoutCountries: List<String>
+        get() = payoutRepository.supportedPayoutCountries()
+
+    val supportedIbanCurrencies: List<String>
+        get() = payoutRepository.supportedIbanCurrencies()
+
+    fun normalizeIban(raw: String): String = payoutRepository.normalizeIban(raw)
+    fun formatIbanDisplay(raw: String): String = payoutRepository.formatIbanDisplay(raw)
+    fun isValidIban(raw: String): Boolean = payoutRepository.isValidIban(raw)
+    fun defaultCurrencyForIban(raw: String): String = payoutRepository.defaultCurrencyForIban(raw)
+
+    fun clearPayoutSuccess() {
+        _payoutSuccessMessage.value = null
+    }
+
+    fun clearPayoutFeedback() {
+        _payoutError.value = null
+        _payoutSuccessMessage.value = null
+    }
 
     fun selectClientForDetail(client: Client?) {
         _selectedClientForDetail.value = client
@@ -187,6 +276,14 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         _selectedInvoice.value = invoice
     }
 
+    fun saveBackendKey(key: String) {
+        payoutRepository.saveBackendKey(key)
+        _hasBackendKey.value = payoutRepository.hasBackendKey()
+        if (_payoutError.value == StripePayoutRepository.INVALID_API_KEY_MESSAGE) {
+            _payoutError.value = null
+        }
+    }
+
     fun clearToast() {
         _toastMessage.value = null
     }
@@ -280,10 +377,33 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
 
     fun openStripeCheckout(context: Context, invoice: Invoice) {
         viewModelScope.launch {
-            val result = StripeCheckoutClient.launchCheckout(context, invoice)
-            result.onFailure { error ->
-                _toastMessage.value = error.message ?: "Unable to launch Stripe Checkout."
-            }
+            val currency = clients.value.find { it.id == invoice.clientId }?.currency ?: "USD"
+            StripeCheckoutClient.launchCheckout(context, invoice, currency)
+                .onSuccess { result ->
+                    if (result.paid) {
+                        repository.recordPayment(
+                            PaymentTransaction(
+                                transactionRef = result.sessionId.orEmpty(),
+                                invoiceId = invoice.id,
+                                invoiceNumber = invoice.invoiceNumber,
+                                clientName = invoice.clientName,
+                                amount = invoice.totalAmount - invoice.amountPaid,
+                                paymentMethod = "Stripe Checkout",
+                                status = "Succeeded",
+                                gatewayLog = "Confirmed by signed Stripe webhook"
+                            )
+                        )
+                        _selectedInvoice.value = null
+                        _toastMessage.value = "${invoice.invoiceNumber} is paid."
+                    }
+                }
+                .onFailure {
+                    if (it.message == StripePayoutRepository.INVALID_API_KEY_MESSAGE) {
+                        payoutRepository.clearCachedBackendKey()
+                        _hasBackendKey.value = false
+                    }
+                    _toastMessage.value = it.message ?: "Unable to launch Stripe Checkout."
+                }
         }
     }
 
@@ -291,11 +411,13 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isPayoutLoading.value = true
             _payoutError.value = null
-            StripePayoutClient.fetchPayoutStatus()
-                .onSuccess { status -> _payoutStatus.value = status }
-                .onFailure { error ->
-                    _payoutError.value = error.message ?: "Unable to load payout status."
+            when (val result = payoutRepository.fetchPayoutStatus()) {
+                is PayoutResult.Success -> _payoutStatus.value = result.data
+                is PayoutResult.Failure -> {
+                    if (result.isAuthError) _hasBackendKey.value = false
+                    _payoutError.value = result.message
                 }
+            }
             _isPayoutLoading.value = false
         }
     }
@@ -304,20 +426,22 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isPayoutLoading.value = true
             _payoutError.value = null
-            StripePayoutClient.createOnboardingLink(country, email)
-                .onSuccess { onboardingUrl ->
-                    StripePayoutClient.openStripeHostedUrl(context, onboardingUrl)
-                        .onFailure { error ->
-                            val msg = error.message ?: "Unable to open Stripe onboarding."
-                            _payoutError.value = msg
-                            _toastMessage.value = msg
+            when (val result = payoutRepository.createOnboardingLink(country, email)) {
+                is PayoutResult.Success -> {
+                    when (val openResult = payoutRepository.openStripeHostedUrl(context, result.data)) {
+                        is PayoutResult.Success -> Unit
+                        is PayoutResult.Failure -> {
+                            _payoutError.value = openResult.message
+                            _toastMessage.value = openResult.message
                         }
+                    }
                 }
-                .onFailure { error ->
-                    val msg = error.message ?: "Unable to start payout setup."
-                    _payoutError.value = msg
-                    _toastMessage.value = msg
+                is PayoutResult.Failure -> {
+                    if (result.isAuthError) _hasBackendKey.value = false
+                    _payoutError.value = result.message
+                    _toastMessage.value = result.message
                 }
+            }
             _isPayoutLoading.value = false
         }
     }
@@ -326,20 +450,22 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isPayoutLoading.value = true
             _payoutError.value = null
-            StripePayoutClient.createDashboardLink()
-                .onSuccess { dashboardUrl ->
-                    StripePayoutClient.openStripeHostedUrl(context, dashboardUrl)
-                        .onFailure { error ->
-                            val msg = error.message ?: "Unable to open Stripe dashboard."
-                            _payoutError.value = msg
-                            _toastMessage.value = msg
+            when (val result = payoutRepository.createDashboardLink()) {
+                is PayoutResult.Success -> {
+                    when (val openResult = payoutRepository.openStripeHostedUrl(context, result.data)) {
+                        is PayoutResult.Success -> Unit
+                        is PayoutResult.Failure -> {
+                            _payoutError.value = openResult.message
+                            _toastMessage.value = openResult.message
                         }
+                    }
                 }
-                .onFailure { error ->
-                    val msg = error.message ?: "Unable to open Stripe payout dashboard."
-                    _payoutError.value = msg
-                    _toastMessage.value = msg
+                is PayoutResult.Failure -> {
+                    if (result.isAuthError) _hasBackendKey.value = false
+                    _payoutError.value = result.message
+                    _toastMessage.value = result.message
                 }
+            }
             _isPayoutLoading.value = false
         }
     }
@@ -354,24 +480,75 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isPayoutLoading.value = true
             _payoutError.value = null
-            StripePayoutClient.attachIbanDestination(
+            _payoutSuccessMessage.value = null
+            when (val result = payoutRepository.linkIbanDestination(
                 iban = iban,
                 accountHolderName = accountHolderName,
                 currency = currency,
                 accountHolderType = accountHolderType
-            ).onSuccess { destination ->
-                onSuccess()
-                val suffix = destination.last4?.let { " •••• $it" }.orEmpty()
-                _toastMessage.value = "IBAN payout destination linked ($suffix, ${destination.currency})."
-                val updatedStatus = _payoutStatus.value
-                if (updatedStatus != null) {
-                    _payoutStatus.value = updatedStatus.copy(destination = destination)
+            )) {
+                is PayoutResult.Success -> {
+                    val destination = result.data
+                    onSuccess()
+                    val suffix = destination.last4?.let { " •••• $it" }.orEmpty()
+                    val countryPart = destination.country?.let { " ($it)" }.orEmpty()
+                    val msg = "Linked ${destination.label}$suffix • ${destination.currency}$countryPart"
+                    _payoutSuccessMessage.value = msg
+                    _toastMessage.value = msg
+                    val updatedStatus = _payoutStatus.value
+                    if (updatedStatus != null) {
+                        _payoutStatus.value = updatedStatus.copy(destination = destination)
+                    }
+                    refreshPayoutStatus()
                 }
-                refreshPayoutStatus()
-            }.onFailure { error ->
-                val msg = error.message ?: "Unable to link IBAN payout destination."
-                _payoutError.value = msg
-                _toastMessage.value = msg
+                is PayoutResult.Failure -> {
+                    if (result.isAuthError) _hasBackendKey.value = false
+                    _payoutError.value = result.message
+                    _toastMessage.value = result.message
+                }
+            }
+            _isPayoutLoading.value = false
+        }
+    }
+
+    fun configureAndLinkIbanWithAdminKey(
+        adminApiKey: String,
+        iban: String,
+        accountHolderName: String,
+        currency: String,
+        accountHolderType: String,
+        onSuccess: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isPayoutLoading.value = true
+            _payoutError.value = null
+            _payoutSuccessMessage.value = null
+            when (val result = payoutRepository.configureAndLinkIbanWithAdminKey(
+                adminApiKey = adminApiKey,
+                iban = iban,
+                accountHolderName = accountHolderName,
+                currency = currency,
+                accountHolderType = accountHolderType
+            )) {
+                is PayoutResult.Success -> {
+                    val destination = result.data
+                    _hasBackendKey.value = payoutRepository.hasBackendKey()
+                    onSuccess()
+                    val suffix = destination.last4?.let { " •••• $it" }.orEmpty()
+                    val countryPart = destination.country?.let { " ($it)" }.orEmpty()
+                    val msg = "Verified key and linked ${destination.label}$suffix • ${destination.currency}$countryPart"
+                    _payoutSuccessMessage.value = msg
+                    _toastMessage.value = msg
+                    val updatedStatus = _payoutStatus.value
+                    if (updatedStatus != null) {
+                        _payoutStatus.value = updatedStatus.copy(destination = destination)
+                    }
+                    refreshPayoutStatus()
+                }
+                is PayoutResult.Failure -> {
+                    _payoutError.value = result.message
+                    _toastMessage.value = result.message
+                }
             }
             _isPayoutLoading.value = false
         }

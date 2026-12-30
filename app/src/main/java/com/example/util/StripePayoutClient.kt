@@ -63,6 +63,18 @@ object StripePayoutClient {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                if (request.header("Authorization") != null) {
+                    chain.proceed(request)
+                } else {
+                    chain.proceed(
+                        request.newBuilder()
+                            .header("Authorization", "Bearer ${BackendAuth.current}")
+                            .build()
+                    )
+                }
+            }
             .build()
     }
 
@@ -205,7 +217,8 @@ object StripePayoutClient {
         iban: String,
         accountHolderName: String,
         currency: String,
-        accountHolderType: String
+        accountHolderType: String,
+        adminApiKeyOverride: String? = null
     ): Result<PayoutDestinationInfo> = withContext(Dispatchers.IO) {
         val baseUrl = normalizedBackendUrl()
             ?: return@withContext Result.failure(
@@ -228,10 +241,14 @@ object StripePayoutClient {
             put("accountHolderType", accountHolderType.trim().lowercase())
         }.toString()
 
-        val request = Request.Builder()
+        val requestBuilder = Request.Builder()
             .url("$baseUrl/api/payout/iban")
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
+        val overrideKey = adminApiKeyOverride?.trim().orEmpty()
+        if (overrideKey.isNotEmpty()) {
+            requestBuilder.header("Authorization", "Bearer $overrideKey")
+        }
+        val request = requestBuilder.build()
 
         runCatching {
             httpClient.newCall(request).execute().use { response ->

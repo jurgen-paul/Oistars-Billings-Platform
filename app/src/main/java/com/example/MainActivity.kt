@@ -17,11 +17,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.repository.ThemeMode
 import com.example.ui.components.*
 import com.example.ui.screens.*
+import com.example.ui.screens.book.BusinessBookScreen
 import com.example.ui.theme.OistarsBillingTheme
 import com.example.ui.viewmodel.BillingViewModel
+import com.example.util.BackendAuth
 
 class MainActivity : ComponentActivity() {
 
@@ -32,7 +36,13 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            OistarsBillingTheme {
+            val settings by viewModel.accountSettings.collectAsStateWithLifecycle()
+            val darkTheme = when (settings.themeMode) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            OistarsBillingTheme(darkTheme = darkTheme) {
                 BillingAppScreen(viewModel = viewModel)
             }
         }
@@ -62,27 +72,93 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
     val payoutStatus by viewModel.payoutStatus.collectAsStateWithLifecycle()
     val isPayoutLoading by viewModel.isPayoutLoading.collectAsStateWithLifecycle()
     val payoutError by viewModel.payoutError.collectAsStateWithLifecycle()
+    val payoutSuccessMessage by viewModel.payoutSuccessMessage.collectAsStateWithLifecycle()
+    val hasBackendKey by viewModel.hasBackendKey.collectAsStateWithLifecycle()
+    val accountSettings by viewModel.accountSettings.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableIntStateOf(0) }
 
-    // Dialog flags
+    // Screen & dialog flags
     var showCreateInvoiceDialog by remember { mutableStateOf(false) }
     var showCreateClientDialog by remember { mutableStateOf(false) }
     var showCreateProductDialog by remember { mutableStateOf(false) }
     var showCreateRuleDialog by remember { mutableStateOf(false) }
-    var showPayoutDialog by remember { mutableStateOf(false) }
+    var bookInitialPage by remember { mutableStateOf<Int?>(null) }
+    var showKeyDialog by remember { mutableStateOf(false) }
 
     // Toast triggers
     LaunchedEffect(toastMessage) {
         toastMessage?.let { msg ->
+            if (msg == "Invalid backend API key.") {
+                showKeyDialog = true
+            }
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             viewModel.clearToast()
         }
     }
 
+    LaunchedEffect(payoutError) {
+        if (payoutError == "Invalid backend API key.") {
+            showKeyDialog = true
+        }
+    }
+
     val snackbarHostState = remember { SnackbarHostState() }
 
-    Scaffold(
+    val openBookPage = bookInitialPage
+    if (openBookPage != null) {
+        BusinessBookScreen(
+            initialPage = openBookPage,
+            settings = accountSettings,
+            invoiceCount = invoices.size,
+            payoutStatus = payoutStatus,
+            isPayoutLoading = isPayoutLoading,
+            payoutError = payoutError,
+            payoutSuccessMessage = payoutSuccessMessage,
+            isPayoutBackendConfigured = viewModel.isPayoutBackendConfigured,
+            hasSavedBackendKey = hasBackendKey,
+            supportedCountries = viewModel.supportedPayoutCountries,
+            supportedCurrencies = viewModel.supportedIbanCurrencies,
+            normalizeIban = viewModel::normalizeIban,
+            formatIbanDisplay = viewModel::formatIbanDisplay,
+            isValidIban = viewModel::isValidIban,
+            defaultCurrencyForIban = viewModel::defaultCurrencyForIban,
+            onNavigateBack = { bookInitialPage = null },
+            onRefreshPayout = { viewModel.refreshPayoutStatus() },
+            onClearPayoutFeedback = { viewModel.clearPayoutFeedback() },
+            onStartOnboarding = { country, email ->
+                viewModel.startPayoutOnboarding(context, country, email)
+            },
+            onOpenDashboard = { viewModel.openPayoutDashboard(context) },
+            onLinkIbanWithAdminKey = { adminKey, iban, holderName, currency, holderType, onSuccess ->
+                viewModel.configureAndLinkIbanWithAdminKey(
+                    adminApiKey = adminKey,
+                    iban = iban,
+                    accountHolderName = holderName,
+                    currency = currency,
+                    accountHolderType = holderType,
+                    onSuccess = onSuccess
+                )
+            },
+            onLinkIbanWithSavedKey = { iban, holderName, currency, holderType, onSuccess ->
+                viewModel.linkIbanPayoutDestination(
+                    iban = iban,
+                    accountHolderName = holderName,
+                    currency = currency,
+                    accountHolderType = holderType,
+                    onSuccess = onSuccess
+                )
+            },
+            onSaveAccountProfile = { company, owner, email, currency, accepted ->
+                viewModel.saveAccountProfile(company, owner, email, currency, accepted)
+            },
+            onThemeModeChange = { viewModel.updateThemeMode(it) },
+            onSaveGoogleFormUrl = { viewModel.saveGoogleFormUrl(it) },
+            onOpenGoogleForm = { viewModel.openGoogleForm(context, it) },
+            onShareGoogleForm = { viewModel.shareGoogleForm(context, it) }
+        )
+    } else {
+        Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {
             TopAppBar(
@@ -103,6 +179,19 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            viewModel.clearPayoutFeedback()
+                            bookInitialPage = 1 // Account Settings chapter
+                        },
+                        modifier = Modifier.testTag("topbar_book_hub_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MenuBook,
+                            contentDescription = "Open Setup Book: Payout, Account, Form & Docs",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     IconButton(
                         onClick = { viewModel.triggerAutoBilling() },
                         modifier = Modifier.testTag("topbar_auto_billing_button")
@@ -184,7 +273,10 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
                     onSelectInvoice = { viewModel.selectInvoice(it) },
                     onViewAllInvoices = { currentTab = 1 },
                     payoutStatus = payoutStatus,
-                    onOpenPayoutSetup = { showPayoutDialog = true }
+                    onOpenPayoutSetup = {
+                        viewModel.clearPayoutFeedback()
+                        bookInitialPage = 0 // Payout chapter
+                    }
                 )
                 1 -> InvoicesScreen(
                     invoices = filteredInvoices,
@@ -221,6 +313,7 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
             }
         }
     }
+    }
 
     // Invoice Detail Dialog
     selectedInvoice?.let { inv ->
@@ -232,7 +325,11 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
                 viewModel.recordManualPayment(inv, amount, method)
             },
             onPayWithStripe = {
-                viewModel.openStripeCheckout(context, inv)
+                if (BackendAuth.current.isBlank()) {
+                    showKeyDialog = true
+                } else {
+                    viewModel.openStripeCheckout(context, inv)
+                }
             }
         )
     }
@@ -280,28 +377,18 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
         )
     }
 
-    // Payout Destination Dialog (Stripe Connect Express)
-    if (showPayoutDialog) {
-        PayoutDestinationDialog(
-            payoutStatus = payoutStatus,
-            isLoading = isPayoutLoading,
-            errorMessage = payoutError,
-            onDismiss = { showPayoutDialog = false },
-            onRefresh = { viewModel.refreshPayoutStatus() },
-            onStartOnboarding = { country, email ->
-                viewModel.startPayoutOnboarding(context, country, email)
+    // Runtime Backend API Key Dialog (ADMIN_API_KEY)
+    if (showKeyDialog) {
+        BackendKeyDialog(
+            onDismiss = {
+                showKeyDialog = false
             },
-            onOpenDashboard = {
-                viewModel.openPayoutDashboard(context)
-            },
-            onLinkIban = { iban, holderName, currency, holderType, onSuccess ->
-                viewModel.linkIbanPayoutDestination(
-                    iban = iban,
-                    accountHolderName = holderName,
-                    currency = currency,
-                    accountHolderType = holderType,
-                    onSuccess = onSuccess
-                )
+            onSave = {
+                viewModel.saveBackendKey(it)
+                showKeyDialog = false
+                if (bookInitialPage != null && viewModel.isPayoutBackendConfigured) {
+                    viewModel.refreshPayoutStatus()
+                }
             }
         )
     }

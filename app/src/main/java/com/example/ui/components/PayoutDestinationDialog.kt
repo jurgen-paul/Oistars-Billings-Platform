@@ -29,7 +29,7 @@ import java.util.*
 
 private val PAYOUT_COUNTRIES = listOf("DE", "FR", "NL", "IE", "ES", "IT", "BE", "AT", "GB", "CH", "US", "CA", "AU")
 private val IBAN_CURRENCIES = listOf("EUR", "GBP", "CHF", "SEK", "NOK", "DKK", "PLN")
-private const val DEFAULT_OWNER_EMAIL = "joeyaleskantelt1@gmail.com"
+private const val DEFAULT_OWNER_EMAIL = ""
 private const val DEFAULT_COMPANY_NAME = "OISTARS"
 
 @Composable

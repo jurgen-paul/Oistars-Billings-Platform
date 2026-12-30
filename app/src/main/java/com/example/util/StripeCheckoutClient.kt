@@ -51,181 +51,60 @@ object StripeCheckoutClient {
             .takeIf { it.isNotEmpty() }
     }
 
-    private fun resolveCheckoutSessionEndpoint(): String? {
-        val raw = validatedRawUrl() ?: return null
-        return if (
-            raw.endsWith("/create-checkout-session") ||
-            raw.endsWith("/api/create-checkout-session")
-        ) {
-            raw
-        } else {
-            "$raw/api/create-checkout-session"
-        }
-    }
-
     fun isConfigured(): Boolean = resolveBackendOrigin() != null
 
-    fun buildCheckoutPageUrl(invoice: Invoice): Uri? {
-        val origin = resolveBackendOrigin() ?: return null
-        val mode = if (invoice.isRecurring) "subscription" else "payment"
-        return Uri.parse("$origin/checkout.html")
-            .buildUpon()
-            .appendQueryParameter("mode", mode)
-            .appendQueryParameter("invoice_id", invoice.id.toString())
-            .appendQueryParameter("invoice_number", invoice.invoiceNumber)
-            .build()
-    }
+    data class CheckoutResult(val paid: Boolean, val sessionId: String?)
 
     /**
-     * Opens the embedded Stripe Checkout Form page (Dahlia SDK) in the user's browser.
-     * The page itself calls POST /api/create-checkout-session and mounts the Stripe iframe.
+     * Registers the invoice on the backend (authenticated). If it is already paid, reports that;
+     * otherwise opens the payment page. The page URL holds only a random token.
      */
-    fun openEmbeddedCheckout(context: Context, invoice: Invoice): Result<Uri> {
-        val checkoutUri = buildCheckoutPageUrl(invoice)
-            ?: return Result.failure(
-                IllegalStateException(
-                    "CHECKOUT_BACKEND_URL is not configured. See STRIPE_INTEGRATION_TODO.md."
-                )
-            )
-
-        val intent = Intent(Intent.ACTION_VIEW, checkoutUri).apply {
-            addCategory(Intent.CATEGORY_BROWSABLE)
-        }
-        return try {
-            context.startActivity(intent)
-            Result.success(checkoutUri)
-        } catch (e: ActivityNotFoundException) {
-            Result.failure(IllegalStateException("No browser available to open Stripe Checkout.", e))
-        }
-    }
-
-    /**
-     * Launches Stripe Checkout from an unpaid invoice:
-     * - If the backend returns `{ "url": "https://checkout.stripe.com/..." }` (e.g. FastAPI `backend/main.py`),
-     *   opens that hosted Stripe Checkout URL directly after validating the scheme and host.
-     * - If the backend returns `{ "client_secret": "..." }` (e.g. Node.js `server/server.js`),
-     *   opens the hosted embedded Checkout form page (`checkout.html`).
-     */
-    suspend fun launchCheckout(context: Context, invoice: Invoice): Result<Uri> {
-        val targetResult = resolveCheckoutLaunchTarget(invoice)
-        return targetResult.mapCatching { targetUri ->
-            val intent = Intent(Intent.ACTION_VIEW, targetUri).apply {
-                addCategory(Intent.CATEGORY_BROWSABLE)
-            }
-            try {
-                context.startActivity(intent)
-                targetUri
-            } catch (e: ActivityNotFoundException) {
-                throw IllegalStateException("No browser available to open Stripe Checkout.", e)
-            }
-        }
-    }
-
-    private suspend fun resolveCheckoutLaunchTarget(invoice: Invoice): Result<Uri> =
-        withContext(Dispatchers.IO) {
-            val endpointUrl = resolveCheckoutSessionEndpoint()
-                ?: return@withContext Result.failure(
-                    IllegalStateException(
-                        "CHECKOUT_BACKEND_URL is not configured. See STRIPE_INTEGRATION_TODO.md."
-                    )
-                )
-
-            val mode = if (invoice.isRecurring) "subscription" else "payment"
-            val payload = JSONObject()
-                .put("mode", mode)
-                .put("invoiceId", invoice.id.toString())
-                .put("invoiceNumber", invoice.invoiceNumber)
-                .toString()
-
-            val request = Request.Builder()
-                .url(endpointUrl)
-                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
-
+    suspend fun launchCheckout(context: Context, invoice: Invoice, currency: String): Result<CheckoutResult> {
+        val registered = withContext(Dispatchers.IO) {
             runCatching {
+                val origin = resolveBackendOrigin()
+                    ?: error("CHECKOUT_BACKEND_URL is not configured.")
+                val due = if (invoice.isRecurring) invoice.totalAmount else invoice.totalAmount - invoice.amountPaid
+                val interval: Any = if (!invoice.isRecurring) JSONObject.NULL else when (invoice.recurringInterval) {
+                    "Bi-weekly" -> "biweekly"
+                    "Monthly" -> "monthly"
+                    "Quarterly" -> "quarterly"
+                    "Annual" -> "annual"
+                    else -> error("Unknown recurring interval: ${invoice.recurringInterval}")
+                }
+                val payload = JSONObject()
+                    .put("invoiceId", invoice.id.toString())
+                    .put("invoiceNumber", invoice.invoiceNumber)
+                    .put("amountMinor", Math.round(due * 100))
+                    .put("currency", currency)
+                    .put("interval", interval)
+                    .toString()
+                val request = Request.Builder()
+                    .url("$origin/api/invoices")
+                    .header("Authorization", "Bearer ${BackendAuth.current}")
+                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
                 httpClient.newCall(request).execute().use { response ->
                     val bodyText = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        val serverError = runCatching {
-                            val obj = JSONObject(bodyText)
-                            obj.optString("error").ifBlank { obj.optString("detail") }
-                        }.getOrNull().orEmpty()
-                        throw IllegalStateException(
-                            serverError.ifBlank { "Checkout session request failed (${response.code})." }
-                        )
-                    }
-                    val json = JSONObject(bodyText)
-                    val hostedUrl = json.optString("url")
-                    if (hostedUrl.isNotBlank() && hostedUrl != "null") {
-                        validateStripeCheckoutUrl(hostedUrl)
-                    } else if (json.optString("client_secret").isNotBlank()) {
-                        buildCheckoutPageUrl(invoice)
-                            ?: throw IllegalStateException("CHECKOUT_BACKEND_URL is not configured.")
-                    } else {
-                        throw IllegalStateException(
-                            "Server response did not include url or client_secret."
-                        )
-                    }
+                    val json = runCatching { JSONObject(bodyText) }.getOrElse { JSONObject() }
+                    if (!response.isSuccessful) error(json.optString("error", "Request failed (${response.code})."))
+                    origin to json
                 }
             }
         }
-
-    private fun validateStripeCheckoutUrl(rawUrl: String): Uri {
-        val uri = Uri.parse(rawUrl.trim())
-        val scheme = uri.scheme?.lowercase()
-        val host = uri.host?.lowercase().orEmpty()
-        val isStripeHost = host == "stripe.com" || host.endsWith(".stripe.com")
-        if (scheme != "https" || !isStripeHost) {
-            throw IllegalStateException("Server returned an unexpected Stripe Checkout URL.")
-        }
-        return uri
-    }
-
-    /**
-     * Calls POST /create-checkout-session (or /api/create-checkout-session) and returns the
-     * Checkout Session client_secret for embedded form integrations.
-     */
-    suspend fun createCheckoutSession(
-        mode: String,
-        invoiceId: Long,
-        invoiceNumber: String
-    ): Result<String> = withContext(Dispatchers.IO) {
-        val endpointUrl = resolveCheckoutSessionEndpoint()
-            ?: return@withContext Result.failure(
-                IllegalStateException(
-                    "CHECKOUT_BACKEND_URL is not configured. See STRIPE_INTEGRATION_TODO.md."
-                )
-            )
-
-        val safeMode = if (mode == "payment") "payment" else "subscription"
-        val payload = JSONObject()
-            .put("mode", safeMode)
-            .put("invoiceId", invoiceId.toString())
-            .put("invoiceNumber", invoiceNumber)
-            .toString()
-
-        val request = Request.Builder()
-            .url(endpointUrl)
-            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-
-        runCatching {
-            httpClient.newCall(request).execute().use { response ->
-                val bodyText = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val serverError = runCatching {
-                        val obj = JSONObject(bodyText)
-                        obj.optString("error").ifBlank { obj.optString("detail") }
-                    }.getOrNull().orEmpty()
-                    throw IllegalStateException(
-                        serverError.ifBlank { "Checkout session request failed (${response.code})." }
-                    )
+        return registered.mapCatching { (origin, json) ->
+            if (json.getBoolean("paid")) {
+                CheckoutResult(true, json.optString("sessionId"))
+            } else {
+                val uri = Uri.parse("$origin/checkout.html").buildUpon()
+                    .appendQueryParameter("token", json.getString("token"))
+                    .build()
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+                } catch (e: ActivityNotFoundException) {
+                    throw IllegalStateException("No browser available to open Stripe Checkout.", e)
                 }
-                val clientSecret = JSONObject(bodyText).optString("client_secret")
-                if (clientSecret.isBlank()) {
-                    throw IllegalStateException("Server response did not include client_secret.")
-                }
-                clientSecret
+                CheckoutResult(false, null)
             }
         }
     }

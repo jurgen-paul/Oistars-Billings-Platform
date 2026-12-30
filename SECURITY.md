@@ -22,7 +22,7 @@ Instead, report it privately to:
 - **Operations Contact:** `oistarsentertainment@gmail.com`
 
 Please include:
-1. A clear description of the issue and affected component (`app/`, `server/`, or `backend/`).
+1. A clear description of the issue and affected component (`app/` or `server/`).
 2. Steps to reproduce (or a minimal proof of concept).
 3. Potential impact and any suggested remediation.
 
@@ -36,8 +36,9 @@ Please include:
 ## Built-In Security Controls
 
 ### 1. Secrets & Key Isolation
-- Private Stripe credentials (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_ID`) live **exclusively** in server-side `.env` files (`server/.env`, `backend/.env`), which are gitignored.
-- `app/build.gradle.kts` explicitly excludes `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and `DOMAIN` from Android `BuildConfig` via `secrets.ignoreList`.
+- Private Stripe credentials (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `ADMIN_API_KEY`) live **exclusively** in server-side `.env` files (`server/.env`), which are gitignored.
+- `app/build.gradle.kts` explicitly excludes `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `DOMAIN`, and `ADMIN_API_KEY` from Android `BuildConfig` via `secrets.ignoreList`.
+- The business owner enters `ADMIN_API_KEY` at runtime in the app (`BackendAuth.kt`), stored privately and excluded from Android backups (`backup_rules.xml`, `data_extraction_rules.xml`).
 - Only public/client configuration (`STRIPE_PUBLISHABLE_KEY`, `CHECKOUT_BACKEND_URL`) is declared in root `.env.example`.
 
 ### 2. Payment & Banking Data Protection
@@ -59,6 +60,6 @@ Please include:
 ### 5. Pre-Production Hardening Checklist
 - [ ] Enable `isMinifyEnabled = true` and `isShrinkResources = true` in `app/build.gradle.kts` (see [docs/PROGUARD_R8.md](docs/PROGUARD_R8.md)).
 - [ ] Remove loopback (`localhost`, `127.0.0.1`, `10.0.2.2`) cleartext exceptions from release network config (move to `app/src/debug/res/xml/network_security_config.xml`).
-- [ ] Add authentication and rate limiting in front of `POST /create-checkout-session`, `POST /api/create-checkout-session`, `POST /api/payout/onboarding-link`, `POST /api/payout/iban`, and `POST /api/payout/dashboard-link`.
-- [ ] Replace `server/.payout-account.json` with a managed database with restricted access.
+- [x] Add authentication (`ADMIN_API_KEY`) and per-IP rate limiting in front of protected routes (`POST /api/invoices`, `/api/payout/*`, and checkout session creation).
+- [ ] Replace `server/.payout-account.json` and `server/.invoices.json` with a managed database with restricted access.
 - [ ] Enable OpenSSF Scorecard and Dependabot / CodeQL on GitHub (see [docs/SSF_BADGES.md](docs/SSF_BADGES.md)).

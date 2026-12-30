@@ -2,6 +2,7 @@ require("dotenv").config();
 
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 const express = require("express");
 const Stripe = require("stripe");
 
@@ -10,7 +11,15 @@ const SESSION_ID_PATTERN = /^cs_(test|live)_[A-Za-z0-9]+$/;
 const ACCOUNT_ID_PATTERN = /^acct_[A-Za-z0-9]+$/;
 const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const ALLOWED_MODES = new Set(["payment", "subscription"]);
+const ALLOWED_CURRENCIES = new Set(["eur", "usd", "gbp", "chf", "sek", "nok", "dkk", "pln"]);
+const INTERVALS = {
+  biweekly: { interval: "week", interval_count: 2 },
+  monthly: { interval: "month", interval_count: 1 },
+  quarterly: { interval: "month", interval_count: 3 },
+  annual: { interval: "year", interval_count: 1 },
+};
+const TOKEN_PATTERN = /^[a-f0-9]{48}$/;
+const INVOICE_STATE_FILE = process.env.INVOICE_STATE_FILE || path.join(__dirname, ".invoices.json");
 const ALLOWED_PAYOUT_COUNTRIES = new Set([
   "US", "GB", "CA", "DE", "FR", "NL", "IE", "ES", "IT", "BE",
   "AT", "PT", "FI", "LU", "CH", "SE", "NO", "DK", "PL", "AU", "SG", "JP",
@@ -26,7 +35,7 @@ const IBAN_FORMAT_PATTERN = /^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$/;
 const ALLOWED_HOLDER_TYPES = new Set(["company", "individual"]);
 const PLACEHOLDER_RETURN_ORIGIN = "https://example.com";
 const PAYOUT_STATE_FILE = path.join(__dirname, ".payout-account.json");
-const DEFAULT_OWNER_EMAIL = (process.env.STRIPE_OWNER_EMAIL || "joeyaleskantelt1@gmail.com").trim();
+const DEFAULT_OWNER_EMAIL = (process.env.STRIPE_OWNER_EMAIL || "").trim();
 const DEFAULT_COMPANY_NAME = (process.env.STRIPE_COMPANY_NAME || "OISTARS").trim();
 
 const app = express();
@@ -159,6 +168,51 @@ function sanitizeMetadataValue(value, maxLength = 100) {
   return normalized.slice(0, maxLength);
 }
 
+// Invoices registered by the business. Amounts are only ever read from here.
+// A JSON file suits ONE server instance with a persistent disk; use a database beyond that.
+// A corrupt file stops the server on purpose, so paid records are never overwritten.
+const invoices = fs.existsSync(INVOICE_STATE_FILE)
+  ? JSON.parse(fs.readFileSync(INVOICE_STATE_FILE, "utf8"))
+  : {};
+
+function saveInvoices() {
+  const tmp = `${INVOICE_STATE_FILE}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(invoices, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, INVOICE_STATE_FILE);
+}
+
+function findInvoice(token) {
+  return typeof token === "string" && TOKEN_PATTERN.test(token) && Object.hasOwn(invoices, token)
+    ? invoices[token]
+    : null;
+}
+
+const sha256 = (value) => crypto.createHash("sha256").update(value).digest();
+
+// Fails closed: without a long ADMIN_API_KEY every protected route is refused.
+function requireAdmin(req, res, next) {
+  const expected = (process.env.ADMIN_API_KEY || "").trim();
+  if (expected.length < 32) {
+    return res.status(503).json({ error: "ADMIN_API_KEY (32+ characters) is not set on the server." });
+  }
+  const given = (req.get("authorization") || "").replace(/^Bearer /, "");
+  if (!crypto.timingSafeEqual(sha256(given), sha256(expected))) {
+    return res.status(401).json({ error: "Invalid backend API key." });
+  }
+  return next();
+}
+
+// In-memory limit per IP. Behind a proxy, set TRUST_PROXY=1.
+if (process.env.TRUST_PROXY) app.set("trust proxy", Number(process.env.TRUST_PROXY));
+const hits = new Map();
+setInterval(() => hits.clear(), 60_000).unref();
+function rateLimit(req, res, next) {
+  const count = (hits.get(req.ip) || 0) + 1;
+  hits.set(req.ip, count);
+  if (count > 60) return res.status(429).json({ error: "Too many requests. Try again in a minute." });
+  return next();
+}
+
 // Mount webhook endpoint before express.json() so signature verification gets raw bytes.
 app.post("/api/webhook", express.raw({ type: "application/json" }), (req, res) => {
   const stripe = getStripeClient();
@@ -184,10 +238,20 @@ app.post("/api/webhook", express.raw({ type: "application/json" }), (req, res) =
   }
 
   switch (event.type) {
-    case "checkout.session.completed": {
+    case "checkout.session.completed":
+    case "checkout.session.async_payment_succeeded": {
       const session = event.data.object;
-      console.log("Checkout completed:", session.id, "invoice:", session.metadata?.invoice_number || "n/a");
-      // TODO: Mark the corresponding invoice as Paid in your datastore and fulfill the order.
+      const record = findInvoice(session.metadata?.invoice_token);
+      if (
+        record &&
+        session.payment_status === "paid" &&
+        session.amount_total === record.amountMinor &&
+        session.currency === record.currency
+      ) {
+        record.paid = true;
+        record.sessionId = session.id;
+        saveInvoices();
+      }
       break;
     }
     case "account.updated": {
@@ -216,6 +280,8 @@ app.post("/api/webhook", express.raw({ type: "application/json" }), (req, res) =
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(__dirname, "public")));
+app.use("/api", rateLimit);
+app.use("/api/payout", requireAdmin);
 
 app.get("/api/config", (_req, res) => {
   const publishableKey = (process.env.STRIPE_PUBLISHABLE_KEY || "").trim();
@@ -227,63 +293,135 @@ app.get("/api/config", (_req, res) => {
   return res.json({ publishableKey });
 });
 
-app.post(["/api/create-checkout-session", "/create-checkout-session"], async (req, res) => {
-  const stripe = getStripeClient();
-  if (!stripe) {
-    return res.status(500).json({
-      error: "STRIPE_SECRET_KEY is not configured on the server. See STRIPE_INTEGRATION_TODO.md.",
-    });
-  }
-
-  // TODO: Set default mode to "payment" for one-time charges or "subscription" for recurring billing.
-  const requestedMode = typeof req.body?.mode === "string" ? req.body.mode.trim() : "subscription";
-  const mode = ALLOWED_MODES.has(requestedMode) ? requestedMode : "subscription";
-
-  const domain = getValidatedDomain();
+// Business only: register what a customer owes. Returns the paid state if already registered.
+app.post("/api/invoices", requireAdmin, async (req, res) => {
   const invoiceId = sanitizeMetadataValue(req.body?.invoiceId, 64);
   const invoiceNumber = sanitizeMetadataValue(req.body?.invoiceNumber, 64);
-
-  const sessionParams = {
-    ui_mode: "form",
-    billing_address_collection: "auto",
-    phone_number_collection: { enabled: false },
-    automatic_tax: { enabled: false },
-    submit_type: "auto",
-    saved_payment_method_options: {
-      payment_method_save: "enabled",
-    },
-    integration_identifier: "custom_embedded_web_0001",
-    mode,
-    // TODO: Replace return_url origin via DOMAIN in server/.env, keeping {CHECKOUT_SESSION_ID}.
-    return_url: `${domain}/return.html?session_id={CHECKOUT_SESSION_ID}`,
-    // TODO: Replace price_... with your actual Stripe Price ID from the Dashboard or API.
-    line_items: [{ price: "price_...", quantity: 1 }],
-  };
-
-  if (mode === "subscription") {
-    sessionParams.payment_method_collection = "always";
+  const amountMinor = req.body?.amountMinor;
+  const currency = String(req.body?.currency || "").toLowerCase();
+  const interval = req.body?.interval || null;
+  if (
+    !invoiceId ||
+    !invoiceNumber ||
+    !Number.isInteger(amountMinor) ||
+    amountMinor < 50 ||
+    amountMinor > 99999999 ||
+    !ALLOWED_CURRENCIES.has(currency) ||
+    (interval !== null && !Object.hasOwn(INTERVALS, interval))
+  ) {
+    return res.status(400).json({ error: "Invalid invoice number, amount, currency or interval." });
   }
 
-  if (invoiceId || invoiceNumber) {
-    sessionParams.metadata = {};
-    if (invoiceId) {
-      sessionParams.metadata.invoice_id = invoiceId;
-    }
-    if (invoiceNumber) {
-      sessionParams.metadata.invoice_number = invoiceNumber;
-    }
+  const same = Object.entries(invoices).filter(
+    ([, r]) => r.invoiceId === invoiceId && r.invoiceNumber === invoiceNumber
+  );
+  const match = same.find(
+    ([, r]) => !r.void && r.amountMinor === amountMinor && r.currency === currency && r.interval === interval
+  );
+  if (match) {
+    return res.json({ token: match[0], paid: match[1].paid, sessionId: match[1].sessionId || null });
   }
+
+  // The amount changed: close older unpaid links so they cannot be paid anymore.
+  try {
+    for (const [, old] of same.filter(([, r]) => !r.paid && !r.void)) {
+      if (old.sessionId) {
+        const stripe = getStripeClient();
+        if (!stripe) {
+          return res.status(500).json({ error: "STRIPE_SECRET_KEY is not configured on the server." });
+        }
+        const session = await stripe.checkout.sessions.retrieve(old.sessionId);
+        if (session.status === "complete") {
+          return res.status(409).json({ error: "An earlier payment for this invoice is still processing." });
+        }
+        if (session.status === "open") await stripe.checkout.sessions.expire(old.sessionId);
+      }
+      old.void = true;
+    }
+  } catch (err) {
+    console.error("Failed to close an older Checkout Session:", err.type || err.message);
+    return res.status(500).json({ error: "Unable to replace the earlier payment link." });
+  }
+
+  const token = crypto.randomBytes(24).toString("hex");
+  invoices[token] = { invoiceId, invoiceNumber, amountMinor, currency, interval, paid: false, attempt: 0 };
+  saveInvoices();
+  return res.status(201).json({ token, paid: false, sessionId: null });
+});
+
+// Public: the unguessable token only reveals what the payer needs to see.
+app.get("/api/invoices/:token", (req, res) => {
+  const record = findInvoice(req.params.token);
+  if (!record || record.void) return res.status(404).json({ error: "Invoice link is not valid." });
+  const { invoiceNumber, amountMinor, currency, interval, paid } = record;
+  return res.json({ invoiceNumber, amountMinor, currency, interval, paid });
+});
+
+// Public: the request carries only a token. The price comes from the stored invoice.
+async function handleCreateCheckoutSession(req, res) {
+  const stripe = getStripeClient();
+  if (!stripe) {
+    return res.status(500).json({ error: "STRIPE_SECRET_KEY is not configured on the server." });
+  }
+  const token = req.body?.token;
+  const record = findInvoice(token);
+  if (!record || record.void) return res.status(404).json({ error: "Invoice link is not valid." });
+  if (record.paid) return res.status(409).json({ error: "This invoice is already paid." });
 
   try {
-    const session = await stripe.checkout.sessions.create(sessionParams);
+    if (record.sessionId) {
+      const existing = await stripe.checkout.sessions.retrieve(record.sessionId);
+      if (existing.status === "open") return res.json({ client_secret: existing.client_secret });
+      if (existing.status === "complete") {
+        return res.status(409).json({ error: "A payment for this invoice was already submitted." });
+      }
+      record.sessionId = null;
+      record.attempt += 1;
+    }
+
+    const recurring = record.interval ? INTERVALS[record.interval] : null;
+    const params = {
+      ui_mode: "form",
+      billing_address_collection: "auto",
+      phone_number_collection: { enabled: false },
+      automatic_tax: { enabled: false },
+      submit_type: "auto",
+      saved_payment_method_options: {
+        payment_method_save: "enabled",
+      },
+      integration_identifier: "custom_embedded_web_0001",
+      mode: recurring ? "subscription" : "payment",
+      return_url: `${getValidatedDomain()}/return.html?session_id={CHECKOUT_SESSION_ID}`,
+      line_items: [
+        {
+          quantity: 1,
+          price_data: {
+            currency: record.currency,
+            unit_amount: record.amountMinor,
+            product_data: { name: `Invoice ${record.invoiceNumber}` },
+            ...(recurring ? { recurring } : {}),
+          },
+        },
+      ],
+      metadata: { invoice_token: token, invoice_number: record.invoiceNumber },
+    };
+    if (recurring) {
+      params.payment_method_collection = "always";
+    }
+    const session = await stripe.checkout.sessions.create(params, {
+      idempotencyKey: `invoice-${token}-${record.attempt}`,
+    });
+    record.sessionId = session.id;
+    saveInvoices();
     return res.json({ client_secret: session.client_secret });
   } catch (err) {
     console.error("Failed to create Stripe Checkout Session:", err.type || err.message);
-    return res.status(500).json({
-      error: "Unable to create Checkout Session. Check server logs and STRIPE_INTEGRATION_TODO.md.",
-    });
+    return res.status(500).json({ error: "Unable to create Checkout Session. Check server logs." });
   }
-});
+}
+
+app.post("/api/create-checkout-session", handleCreateCheckoutSession);
+app.post("/create-checkout-session", rateLimit, handleCreateCheckoutSession);
 
 app.get("/api/checkout-session-status", async (req, res) => {
   const stripe = getStripeClient();
@@ -334,7 +472,9 @@ app.get("/api/payout/status", async (_req, res) => {
       recent_payouts: [],
       owner_email: DEFAULT_OWNER_EMAIL,
       company_name: DEFAULT_COMPANY_NAME,
-      note: `No payout destination connected yet for ${DEFAULT_COMPANY_NAME} (${DEFAULT_OWNER_EMAIL}). Tap Setup Payout Destination to complete Stripe onboarding.`,
+      note: DEFAULT_OWNER_EMAIL
+        ? `No payout destination connected yet for ${DEFAULT_COMPANY_NAME} (${DEFAULT_OWNER_EMAIL}). Tap Setup Payout Destination to complete Stripe onboarding.`
+        : `No payout destination connected yet for ${DEFAULT_COMPANY_NAME}. Tap Setup Payout Destination to complete Stripe onboarding.`,
     });
   }
 

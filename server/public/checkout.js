@@ -23,14 +23,27 @@ function showBanner(message, type) {
 }
 
 async function initializeCheckout() {
-  const params = new URLSearchParams(window.location.search);
-  const mode = params.get("mode") === "payment" ? "payment" : "subscription";
-  const invoiceId = params.get("invoice_id") || "";
-  const invoiceNumber = params.get("invoice_number") || "";
+  const token = new URLSearchParams(window.location.search).get("token") || "";
 
   const summary = document.getElementById("invoice-summary");
-  if (summary && invoiceNumber) {
-    summary.textContent = `Invoice ${invoiceNumber} (${mode === "subscription" ? "Recurring" : "One-time"})`;
+  try {
+    const res = await fetch(`/api/invoices/${encodeURIComponent(token)}`);
+    const invoice = await res.json();
+    if (!res.ok) throw new Error(invoice.error);
+    const amount = new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency: invoice.currency.toUpperCase(),
+    }).format(invoice.amountMinor / 100);
+    if (summary) {
+      summary.textContent = `Invoice ${invoice.invoiceNumber}: ${amount} (${invoice.interval || "one-time"})`;
+    }
+    if (invoice.paid) {
+      showBanner("This invoice is already paid.", "error");
+      return;
+    }
+  } catch (err) {
+    showBanner(err.message || "Invoice link is not valid.", "error");
+    return;
   }
 
   let publishableKey;
@@ -57,7 +70,7 @@ async function initializeCheckout() {
   const clientSecret = fetch("/api/create-checkout-session", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode, invoiceId, invoiceNumber }),
+    body: JSON.stringify({ token }),
   })
     .then(async (response) => {
       const json = await response.json();

@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Payment Status — Oistars Billing</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 40px 16px;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background-color: #f6f8f5;
+        color: #30313d;
+      }
+      .card {
+        max-width: 480px;
+        margin: 0 auto;
+        background: #ffffff;
+        border: 1px solid #e3e8e0;
+        border-radius: 12px;
+        padding: 28px;
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 8px;
+      }
+      p {
+        font-size: 14px;
+        line-height: 1.5;
+        color: #4f584c;
+        margin: 0 0 12px;
+      }
+      .badge {
+        display: inline-block;
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        background: #e6f6ec;
+        color: #0b6e34;
+        margin-bottom: 12px;
+      }
+      .badge.error {
+        background: #fdf2f4;
+        color: #df1b41;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div id="status-badge" class="badge">Checking status…</div>
+      <h1 id="status-title">Verifying your payment</h1>
+      <p id="status-message">Please wait while we confirm your Checkout Session with Stripe.</p>
+    </main>
+    <script>
+      async function loadStatus() {
+        const badge = document.getElementById("status-badge");
+        const title = document.getElementById("status-title");
+        const message = document.getElementById("status-message");
+        const params = new URLSearchParams(window.location.search);
+        const sessionId = params.get("session_id") || "";
+
+        if (!sessionId) {
+          badge.textContent = "Missing Session";
+          badge.className = "badge error";
+          title.textContent = "No Checkout Session found";
+          message.textContent = "Return to Oistars Billing to retry payment.";
+          return;
+        }
+
+        try {
+          const res = await fetch(
+            `/api/checkout-session-status?session_id=${encodeURIComponent(sessionId)}`
+          );
+          const data = await res.json();
+          if (!res.ok) {
+            throw new Error(data.error || "Unable to verify session.");
+          }
+
+          if (data.status === "complete") {
+            badge.textContent = "Payment Complete";
+            title.textContent = data.invoice_number
+              ? `Invoice ${data.invoice_number} paid`
+              : "Thank you for your payment";
+            message.textContent = data.customer_email
+              ? `A confirmation will be sent to ${data.customer_email}. You can return to the Oistars Billing app.`
+              : "Your payment has been received. You can return to the Oistars Billing app.";
+          } else {
+            badge.textContent = data.status || "Pending";
+            title.textContent = "Payment not yet complete";
+            message.textContent = "Return to the checkout page or Oistars Billing app to finish payment.";
+          }
+        } catch (err) {
+          badge.textContent = "Verification Error";
+          badge.className = "badge error";
+          title.textContent = "Could not verify payment status";
+          message.textContent = err.message || "Please check your invoice in Oistars Billing.";
+        }
+      }
+      loadStatus();
+    </script>
+  </body>
+</html>

@@ -69,6 +69,9 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("STRIPE_SECRET_KEY")
+  ignoreList.add("STRIPE_WEBHOOK_SECRET")
+  ignoreList.add("DOMAIN")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

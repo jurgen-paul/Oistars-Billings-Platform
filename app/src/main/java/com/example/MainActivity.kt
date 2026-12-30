@@ -59,6 +59,9 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
 
     val selectedInvoice by viewModel.selectedInvoice.collectAsStateWithLifecycle()
     val selectedInvoiceItems by viewModel.selectedInvoiceItems.collectAsStateWithLifecycle()
+    val payoutStatus by viewModel.payoutStatus.collectAsStateWithLifecycle()
+    val isPayoutLoading by viewModel.isPayoutLoading.collectAsStateWithLifecycle()
+    val payoutError by viewModel.payoutError.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableIntStateOf(0) }
 
@@ -67,6 +70,7 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
     var showCreateClientDialog by remember { mutableStateOf(false) }
     var showCreateProductDialog by remember { mutableStateOf(false) }
     var showCreateRuleDialog by remember { mutableStateOf(false) }
+    var showPayoutDialog by remember { mutableStateOf(false) }
 
     // Toast triggers
     LaunchedEffect(toastMessage) {
@@ -178,7 +182,9 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
                     onTriggerAutoBilling = { viewModel.triggerAutoBilling() },
                     onSimulateWebhook = { viewModel.simulateIncomingWebhookPayment() },
                     onSelectInvoice = { viewModel.selectInvoice(it) },
-                    onViewAllInvoices = { currentTab = 1 }
+                    onViewAllInvoices = { currentTab = 1 },
+                    payoutStatus = payoutStatus,
+                    onOpenPayoutSetup = { showPayoutDialog = true }
                 )
                 1 -> InvoicesScreen(
                     invoices = filteredInvoices,
@@ -224,6 +230,9 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
             onDismiss = { viewModel.selectInvoice(null) },
             onRecordPayment = { amount, method ->
                 viewModel.recordManualPayment(inv, amount, method)
+            },
+            onPayWithStripe = {
+                viewModel.openStripeCheckout(context, inv)
             }
         )
     }
@@ -267,6 +276,23 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
             onDismiss = { showCreateRuleDialog = false },
             onAddRule = { client, serviceTitle, amount, frequency, autoCharge ->
                 viewModel.addAutomatedRule(client, serviceTitle, amount, frequency, autoCharge)
+            }
+        )
+    }
+
+    // Payout Destination Dialog (Stripe Connect Express)
+    if (showPayoutDialog) {
+        PayoutDestinationDialog(
+            payoutStatus = payoutStatus,
+            isLoading = isPayoutLoading,
+            errorMessage = payoutError,
+            onDismiss = { showPayoutDialog = false },
+            onRefresh = { viewModel.refreshPayoutStatus() },
+            onStartOnboarding = { country, email ->
+                viewModel.startPayoutOnboarding(context, country, email)
+            },
+            onOpenDashboard = {
+                viewModel.openPayoutDashboard(context)
             }
         )
     }

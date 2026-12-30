@@ -29,6 +29,7 @@ import com.example.ui.components.InvoiceItemRow
 import com.example.ui.components.MetricCard
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.BillingMetrics
+import com.example.util.PayoutStatus
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -44,6 +45,8 @@ fun DashboardScreen(
     onSimulateWebhook: () -> Unit,
     onSelectInvoice: (Invoice) -> Unit,
     onViewAllInvoices: () -> Unit,
+    payoutStatus: PayoutStatus? = null,
+    onOpenPayoutSetup: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val dateFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -248,6 +251,97 @@ fun DashboardScreen(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Webhook", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
+                    }
+                }
+            }
+        }
+
+        // Payout Destination Card
+        item {
+            val dest = payoutStatus?.destination
+            val badgeText = when {
+                payoutStatus?.payoutsEnabled == true -> "ACTIVE"
+                payoutStatus?.detailsSubmitted == true -> "PENDING"
+                payoutStatus?.configured == true -> "INCOMPLETE"
+                else -> "SETUP NEEDED"
+            }
+            val badgeColor = when {
+                payoutStatus?.payoutsEnabled == true -> OistarsGreenSuccess
+                payoutStatus?.configured == true -> OistarsOrangePending
+                else -> SleekMutedText
+            }
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AccountBalance,
+                                contentDescription = "Payout Destination",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "Payout Destination",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = badgeText,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp
+                                    ),
+                                    color = badgeColor
+                                )
+                            }
+                            Text(
+                                text = if (dest != null) {
+                                    "${dest.label}${dest.last4?.let { " •••• $it" }.orEmpty()} (${dest.currency})"
+                                } else {
+                                    "Link a bank account or card via Stripe"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SleekMutedText
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    OutlinedButton(
+                        onClick = onOpenPayoutSetup,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("open_payout_setup_button")
+                    ) {
+                        Text(
+                            text = if (payoutStatus?.payoutsEnabled == true) "Manage" else "Setup",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
                     }
                 }
             }

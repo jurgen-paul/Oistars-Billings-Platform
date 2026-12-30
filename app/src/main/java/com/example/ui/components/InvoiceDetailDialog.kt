@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Payment
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -36,7 +37,8 @@ fun InvoiceDetailDialog(
     invoice: Invoice,
     items: List<InvoiceItem>,
     onDismiss: () -> Unit,
-    onRecordPayment: (Double, String) -> Unit
+    onRecordPayment: (Double, String) -> Unit,
+    onPayWithStripe: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showPaymentForm by remember { mutableStateOf(false) }
@@ -281,17 +283,31 @@ fun InvoiceDetailDialog(
                 if (invoice.status != "Paid") {
                     Spacer(modifier = Modifier.height(10.dp))
                     if (!showPaymentForm) {
-                        Button(
-                            onClick = { showPaymentForm = true },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("record_payment_button"),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(imageVector = Icons.Default.Payment, contentDescription = "Payment")
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Record / Settle Payment", fontWeight = FontWeight.Bold)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onPayWithStripe,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("pay_with_stripe_button"),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.CreditCard, contentDescription = "Pay with Stripe")
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Pay with Stripe", fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = { showPaymentForm = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("record_payment_button"),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.Payment, contentDescription = "Payment")
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Record / Settle Payment", fontWeight = FontWeight.Bold)
+                            }
                         }
                     } else {
                         Column(

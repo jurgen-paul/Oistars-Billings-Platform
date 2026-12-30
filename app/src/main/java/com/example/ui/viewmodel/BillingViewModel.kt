@@ -1,11 +1,15 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppDatabase
 import com.example.data.model.*
 import com.example.data.repository.BillingRepository
+import com.example.util.PayoutStatus
+import com.example.util.StripeCheckoutClient
+import com.example.util.StripePayoutClient
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -73,6 +77,15 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
 
     private val _selectedClientForDetail = MutableStateFlow<Client?>(null)
     val selectedClientForDetail: StateFlow<Client?> = _selectedClientForDetail.asStateFlow()
+
+    private val _payoutStatus = MutableStateFlow<PayoutStatus?>(null)
+    val payoutStatus: StateFlow<PayoutStatus?> = _payoutStatus.asStateFlow()
+
+    private val _isPayoutLoading = MutableStateFlow(false)
+    val isPayoutLoading: StateFlow<Boolean> = _isPayoutLoading.asStateFlow()
+
+    private val _payoutError = MutableStateFlow<String?>(null)
+    val payoutError: StateFlow<String?> = _payoutError.asStateFlow()
 
     fun selectClientForDetail(client: Client?) {
         _selectedClientForDetail.value = client
@@ -262,6 +275,70 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
             )
             repository.recordPayment(payment)
             _toastMessage.value = "Payment of $${String.format("%.2f", amount)} recorded for ${invoice.invoiceNumber}!"
+        }
+    }
+
+    fun openStripeCheckout(context: Context, invoice: Invoice) {
+        val result = StripeCheckoutClient.openEmbeddedCheckout(context, invoice)
+        result.onFailure { error ->
+            _toastMessage.value = error.message ?: "Unable to launch Stripe Checkout."
+        }
+    }
+
+    fun refreshPayoutStatus() {
+        viewModelScope.launch {
+            _isPayoutLoading.value = true
+            _payoutError.value = null
+            StripePayoutClient.fetchPayoutStatus()
+                .onSuccess { status -> _payoutStatus.value = status }
+                .onFailure { error ->
+                    _payoutError.value = error.message ?: "Unable to load payout status."
+                }
+            _isPayoutLoading.value = false
+        }
+    }
+
+    fun startPayoutOnboarding(context: Context, country: String, email: String?) {
+        viewModelScope.launch {
+            _isPayoutLoading.value = true
+            _payoutError.value = null
+            StripePayoutClient.createOnboardingLink(country, email)
+                .onSuccess { onboardingUrl ->
+                    StripePayoutClient.openStripeHostedUrl(context, onboardingUrl)
+                        .onFailure { error ->
+                            val msg = error.message ?: "Unable to open Stripe onboarding."
+                            _payoutError.value = msg
+                            _toastMessage.value = msg
+                        }
+                }
+                .onFailure { error ->
+                    val msg = error.message ?: "Unable to start payout setup."
+                    _payoutError.value = msg
+                    _toastMessage.value = msg
+                }
+            _isPayoutLoading.value = false
+        }
+    }
+
+    fun openPayoutDashboard(context: Context) {
+        viewModelScope.launch {
+            _isPayoutLoading.value = true
+            _payoutError.value = null
+            StripePayoutClient.createDashboardLink()
+                .onSuccess { dashboardUrl ->
+                    StripePayoutClient.openStripeHostedUrl(context, dashboardUrl)
+                        .onFailure { error ->
+                            val msg = error.message ?: "Unable to open Stripe dashboard."
+                            _payoutError.value = msg
+                            _toastMessage.value = msg
+                        }
+                }
+                .onFailure { error ->
+                    val msg = error.message ?: "Unable to open Stripe payout dashboard."
+                    _payoutError.value = msg
+                    _toastMessage.value = msg
+                }
+            _isPayoutLoading.value = false
         }
     }
 

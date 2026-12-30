@@ -19,7 +19,9 @@ data class PayoutDestinationInfo(
     val label: String,
     val last4: String?,
     val currency: String,
-    val defaultForCurrency: Boolean
+    val defaultForCurrency: Boolean,
+    val country: String? = null,
+    val isIban: Boolean = false
 )
 
 data class PayoutScheduleInfo(
@@ -64,15 +66,7 @@ object StripePayoutClient {
             .build()
     }
 
-    private fun normalizedBackendUrl(): String? {
-        val raw = BuildConfig.CHECKOUT_BACKEND_URL.trim().trimEnd('/')
-        if (raw.isEmpty()) return null
-        val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return null
-        val scheme = uri.scheme?.lowercase()
-        if (scheme != "http" && scheme != "https") return null
-        if (uri.host.isNullOrBlank()) return null
-        return raw
-    }
+    private fun normalizedBackendUrl(): String? = StripeCheckoutClient.resolveBackendOrigin()
 
     fun isConfigured(): Boolean = normalizedBackendUrl() != null
 
@@ -170,6 +164,101 @@ object StripePayoutClient {
         }
     }
 
+    private val IBAN_REGEX = Regex("^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$")
+
+    private val IBAN_COUNTRY_CURRENCIES = mapOf(
+        "DE" to "EUR", "FR" to "EUR", "NL" to "EUR", "IE" to "EUR",
+        "ES" to "EUR", "IT" to "EUR", "BE" to "EUR", "AT" to "EUR",
+        "PT" to "EUR", "FI" to "EUR", "LU" to "EUR", "GR" to "EUR",
+        "GB" to "GBP", "CH" to "CHF", "SE" to "SEK", "NO" to "NOK",
+        "DK" to "DKK", "PL" to "PLN"
+    )
+
+    fun normalizeIban(raw: String): String =
+        raw.filter { !it.isWhitespace() }.uppercase()
+
+    fun isValidIban(raw: String): Boolean {
+        val iban = normalizeIban(raw)
+        if (!IBAN_REGEX.matches(iban)) return false
+        val rearranged = iban.substring(4) + iban.substring(0, 4)
+        var remainder = 0
+        for (ch in rearranged) {
+            when {
+                ch in '0'..'9' -> remainder = (remainder * 10 + (ch - '0')) % 97
+                ch in 'A'..'Z' -> {
+                    val value = (ch - 'A') + 10
+                    remainder = (remainder * 10 + (value / 10)) % 97
+                    remainder = (remainder * 10 + (value % 10)) % 97
+                }
+                else -> return false
+            }
+        }
+        return remainder == 1
+    }
+
+    fun defaultCurrencyForIban(raw: String): String {
+        val country = normalizeIban(raw).take(2)
+        return IBAN_COUNTRY_CURRENCIES[country] ?: "EUR"
+    }
+
+    suspend fun attachIbanDestination(
+        iban: String,
+        accountHolderName: String,
+        currency: String,
+        accountHolderType: String
+    ): Result<PayoutDestinationInfo> = withContext(Dispatchers.IO) {
+        val baseUrl = normalizedBackendUrl()
+            ?: return@withContext Result.failure(
+                IllegalStateException(
+                    "CHECKOUT_BACKEND_URL is not configured. See STRIPE_INTEGRATION_TODO.md."
+                )
+            )
+
+        val normalizedIban = normalizeIban(iban)
+        if (!isValidIban(normalizedIban)) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Please enter a valid IBAN.")
+            )
+        }
+
+        val payload = JSONObject().apply {
+            put("iban", normalizedIban)
+            put("accountHolderName", accountHolderName.trim())
+            put("currency", currency.trim().uppercase())
+            put("accountHolderType", accountHolderType.trim().lowercase())
+        }.toString()
+
+        val request = Request.Builder()
+            .url("$baseUrl/api/payout/iban")
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+
+        runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                val bodyText = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val serverError = parseServerError(bodyText)
+                    throw IllegalStateException(
+                        serverError.ifBlank { "Unable to link IBAN destination (${response.code})." }
+                    )
+                }
+                val destJson = JSONObject(bodyText).getJSONObject("destination")
+                parseDestination(destJson)
+            }
+        }
+    }
+
+    private fun parseDestination(it: JSONObject): PayoutDestinationInfo =
+        PayoutDestinationInfo(
+            type = it.optString("type", "bank_account"),
+            label = it.optString("label", "Bank Account"),
+            last4 = it.optString("last4").takeIf { v -> v.isNotBlank() && v != "null" },
+            currency = it.optString("currency", "USD"),
+            defaultForCurrency = it.optBoolean("default_for_currency", true),
+            country = it.optString("country").takeIf { v -> v.isNotBlank() && v != "null" },
+            isIban = it.optBoolean("is_iban", false)
+        )
+
     fun openStripeHostedUrl(context: Context, urlString: String): Result<Unit> {
         val validated = runCatching { validateStripeHostedUrl(urlString) }
             .getOrElse { return Result.failure(it) }
@@ -202,15 +291,7 @@ object StripePayoutClient {
 
     private fun parsePayoutStatus(json: JSONObject): PayoutStatus {
         val destJson = json.optJSONObject("destination")
-        val destination = destJson?.let {
-            PayoutDestinationInfo(
-                type = it.optString("type", "bank_account"),
-                label = it.optString("label", "Bank Account"),
-                last4 = it.optString("last4").takeIf { v -> v.isNotBlank() && v != "null" },
-                currency = it.optString("currency", "USD"),
-                defaultForCurrency = it.optBoolean("default_for_currency", true)
-            )
-        }
+        val destination = destJson?.let { parseDestination(it) }
 
         val scheduleJson = json.optJSONObject("payout_schedule")
         val schedule = scheduleJson?.let {

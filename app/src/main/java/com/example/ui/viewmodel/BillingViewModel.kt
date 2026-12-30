@@ -279,9 +279,11 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openStripeCheckout(context: Context, invoice: Invoice) {
-        val result = StripeCheckoutClient.openEmbeddedCheckout(context, invoice)
-        result.onFailure { error ->
-            _toastMessage.value = error.message ?: "Unable to launch Stripe Checkout."
+        viewModelScope.launch {
+            val result = StripeCheckoutClient.launchCheckout(context, invoice)
+            result.onFailure { error ->
+                _toastMessage.value = error.message ?: "Unable to launch Stripe Checkout."
+            }
         }
     }
 
@@ -338,6 +340,39 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                     _payoutError.value = msg
                     _toastMessage.value = msg
                 }
+            _isPayoutLoading.value = false
+        }
+    }
+
+    fun linkIbanPayoutDestination(
+        iban: String,
+        accountHolderName: String,
+        currency: String,
+        accountHolderType: String,
+        onSuccess: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isPayoutLoading.value = true
+            _payoutError.value = null
+            StripePayoutClient.attachIbanDestination(
+                iban = iban,
+                accountHolderName = accountHolderName,
+                currency = currency,
+                accountHolderType = accountHolderType
+            ).onSuccess { destination ->
+                onSuccess()
+                val suffix = destination.last4?.let { " •••• $it" }.orEmpty()
+                _toastMessage.value = "IBAN payout destination linked ($suffix, ${destination.currency})."
+                val updatedStatus = _payoutStatus.value
+                if (updatedStatus != null) {
+                    _payoutStatus.value = updatedStatus.copy(destination = destination)
+                }
+                refreshPayoutStatus()
+            }.onFailure { error ->
+                val msg = error.message ?: "Unable to link IBAN payout destination."
+                _payoutError.value = msg
+                _toastMessage.value = msg
+            }
             _isPayoutLoading.value = false
         }
     }

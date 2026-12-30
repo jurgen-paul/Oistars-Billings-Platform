@@ -11,7 +11,19 @@ const ACCOUNT_ID_PATTERN = /^acct_[A-Za-z0-9]+$/;
 const COUNTRY_CODE_PATTERN = /^[A-Z]{2}$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ALLOWED_MODES = new Set(["payment", "subscription"]);
-const ALLOWED_PAYOUT_COUNTRIES = new Set(["US", "GB", "CA", "DE", "FR", "NL", "IE", "AU", "SG", "JP"]);
+const ALLOWED_PAYOUT_COUNTRIES = new Set([
+  "US", "GB", "CA", "DE", "FR", "NL", "IE", "ES", "IT", "BE",
+  "AT", "PT", "FI", "LU", "CH", "SE", "NO", "DK", "PL", "AU", "SG", "JP",
+]);
+const IBAN_DEFAULT_CURRENCIES = {
+  DE: "EUR", FR: "EUR", NL: "EUR", IE: "EUR", ES: "EUR", IT: "EUR",
+  BE: "EUR", AT: "EUR", PT: "EUR", FI: "EUR", LU: "EUR", GR: "EUR",
+  CY: "EUR", EE: "EUR", LT: "EUR", LV: "EUR", MT: "EUR", SI: "EUR", SK: "EUR",
+  GB: "GBP", CH: "CHF", SE: "SEK", NO: "NOK", DK: "DKK", PL: "PLN",
+};
+const ALLOWED_IBAN_CURRENCIES = new Set(["EUR", "GBP", "CHF", "SEK", "NOK", "DKK", "PLN"]);
+const IBAN_FORMAT_PATTERN = /^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$/;
+const ALLOWED_HOLDER_TYPES = new Set(["company", "individual"]);
 const PLACEHOLDER_RETURN_ORIGIN = "https://example.com";
 const PAYOUT_STATE_FILE = path.join(__dirname, ".payout-account.json");
 const DEFAULT_OWNER_EMAIL = (process.env.STRIPE_OWNER_EMAIL || "joeyaleskantelt1@gmail.com").trim();
@@ -58,6 +70,30 @@ function saveConnectedAccountId(accountId) {
   }
 }
 
+function normalizeIban(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.replace(/\s+/g, "").toUpperCase();
+}
+
+function isValidIban(iban) {
+  if (!IBAN_FORMAT_PATTERN.test(iban)) return false;
+  const rearranged = iban.slice(4) + iban.slice(0, 4);
+  let remainder = 0;
+  for (let i = 0; i < rearranged.length; i++) {
+    const ch = rearranged.charCodeAt(i);
+    if (ch >= 48 && ch <= 57) {
+      remainder = (remainder * 10 + (ch - 48)) % 97;
+    } else if (ch >= 65 && ch <= 90) {
+      const value = ch - 55; // A=10 .. Z=35
+      remainder = (remainder * 10 + Math.floor(value / 10)) % 97;
+      remainder = (remainder * 10 + (value % 10)) % 97;
+    } else {
+      return false;
+    }
+  }
+  return remainder === 1;
+}
+
 function summarizeExternalAccount(account) {
   const list = account?.external_accounts?.data;
   if (!Array.isArray(list) || list.length === 0) {
@@ -65,12 +101,15 @@ function summarizeExternalAccount(account) {
   }
   const preferred = list.find((item) => item.default_for_currency) || list[0];
   if (preferred.object === "bank_account") {
+    const country = (preferred.country || "").toUpperCase() || null;
     return {
       type: "bank_account",
-      label: preferred.bank_name || "Bank Account",
+      label: preferred.bank_name || (country && IBAN_DEFAULT_CURRENCIES[country] ? "IBAN Bank Account" : "Bank Account"),
       last4: preferred.last4 || null,
+      country,
       currency: (preferred.currency || "usd").toUpperCase(),
       default_for_currency: Boolean(preferred.default_for_currency),
+      is_iban: Boolean(country && IBAN_DEFAULT_CURRENCIES[country]),
     };
   }
   if (preferred.object === "card") {
@@ -188,7 +227,7 @@ app.get("/api/config", (_req, res) => {
   return res.json({ publishableKey });
 });
 
-app.post("/api/create-checkout-session", async (req, res) => {
+app.post(["/api/create-checkout-session", "/create-checkout-session"], async (req, res) => {
   const stripe = getStripeClient();
   if (!stripe) {
     return res.status(500).json({
@@ -455,6 +494,93 @@ app.post("/api/payout/dashboard-link", async (_req, res) => {
     console.error("Failed to create Stripe Express login link:", err.type || err.message);
     return res.status(500).json({
       error: "Unable to open Stripe payout dashboard. Ensure onboarding is submitted first.",
+    });
+  }
+});
+
+app.post("/api/payout/iban", async (req, res) => {
+  const stripe = getStripeClient();
+  if (!stripe) {
+    return res.status(500).json({
+      error: "STRIPE_SECRET_KEY is not configured on the server. See STRIPE_INTEGRATION_TODO.md.",
+    });
+  }
+
+  const accountId = readConnectedAccountId();
+  if (!accountId) {
+    return res.status(400).json({
+      error: "Start Stripe payout onboarding first so a connected account ID exists before linking an IBAN.",
+    });
+  }
+
+  const iban = normalizeIban(req.body?.iban);
+  if (!isValidIban(iban)) {
+    return res.status(400).json({
+      error: "Please enter a valid IBAN (ISO 13616 format and MOD-97 check failed).",
+    });
+  }
+
+  const country = iban.slice(0, 2);
+  if (!ALLOWED_PAYOUT_COUNTRIES.has(country) || !IBAN_DEFAULT_CURRENCIES[country]) {
+    return res.status(400).json({
+      error: `IBAN country '${country}' is not enabled for payouts on this server.`,
+    });
+  }
+
+  const requestedCurrency =
+    typeof req.body?.currency === "string"
+      ? req.body.currency.trim().toUpperCase()
+      : IBAN_DEFAULT_CURRENCIES[country];
+  const currency = ALLOWED_IBAN_CURRENCIES.has(requestedCurrency)
+    ? requestedCurrency
+    : IBAN_DEFAULT_CURRENCIES[country];
+
+  const accountHolderName =
+    typeof req.body?.accountHolderName === "string"
+      ? req.body.accountHolderName.trim().slice(0, 120)
+      : DEFAULT_COMPANY_NAME;
+  if (!accountHolderName) {
+    return res.status(400).json({
+      error: "Account holder name is required to link an IBAN payout bank account.",
+    });
+  }
+
+  const rawHolderType =
+    typeof req.body?.accountHolderType === "string"
+      ? req.body.accountHolderType.trim().toLowerCase()
+      : "company";
+  const accountHolderType = ALLOWED_HOLDER_TYPES.has(rawHolderType) ? rawHolderType : "company";
+
+  try {
+    // Send IBAN straight to Stripe without logging or persisting the raw number locally.
+    const externalAccount = await stripe.accounts.createExternalAccount(accountId, {
+      external_account: {
+        object: "bank_account",
+        country,
+        currency: currency.toLowerCase(),
+        account_holder_name: accountHolderName,
+        account_holder_type: accountHolderType,
+        account_number: iban,
+      },
+      default_for_currency: true,
+    });
+
+    return res.json({
+      destination: {
+        type: "bank_account",
+        label: externalAccount.bank_name || "IBAN Bank Account",
+        last4: externalAccount.last4 || iban.slice(-4),
+        country: (externalAccount.country || country).toUpperCase(),
+        currency: (externalAccount.currency || currency).toUpperCase(),
+        default_for_currency: Boolean(externalAccount.default_for_currency),
+        is_iban: true,
+      },
+    });
+  } catch (err) {
+    console.error("Failed to attach IBAN external account:", err.type || "api_error");
+    return res.status(400).json({
+      error:
+        "Stripe could not attach this IBAN via API. Express accounts may require entering your IBAN inside the Stripe-hosted onboarding page or Dashboard.",
     });
   }
 });

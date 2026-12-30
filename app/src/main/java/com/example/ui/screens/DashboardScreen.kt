@@ -318,9 +318,10 @@ fun DashboardScreen(
                             }
                             Text(
                                 text = if (dest != null) {
-                                    "${dest.label}${dest.last4?.let { " •••• $it" }.orEmpty()} (${dest.currency})"
+                                    val kind = if (dest.isIban) "IBAN • " else ""
+                                    "$kind${dest.label}${dest.last4?.let { " •••• $it" }.orEmpty()} (${dest.currency})"
                                 } else {
-                                    "Link a bank account or card via Stripe"
+                                    "Link an IBAN bank account or card via Stripe"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SleekMutedText

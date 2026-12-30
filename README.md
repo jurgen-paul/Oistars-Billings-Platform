@@ -1,5 +1,12 @@
 # Oistars Billing & Automated Invoicing App
 
+[![Security Policy](https://img.shields.io/badge/Security-Policy-2E7D32?logo=shield)](SECURITY.md)
+[![ProGuard / R8](https://img.shields.io/badge/ProGuard%2FR8-Configured-386B1F?logo=android)](docs/PROGUARD_R8.md)
+[![OpenSSF Scorecard Guide](https://img.shields.io/badge/OpenSSF-Scorecard%20Ready-1565C0?logo=openssf)](docs/SSF_BADGES.md)
+[![Stripe Payments](https://img.shields.io/badge/Payments-Stripe%20Hosted-635BFF?logo=stripe)](STRIPE_INTEGRATION_TODO.md)
+[![Privacy Policy](https://img.shields.io/badge/Privacy-Policy-424940)](PRIVACY_POLICY.md)
+[![Data Agreement](https://img.shields.io/badge/Data%20User-Agreement-424940)](DATA_USER_AGREEMENT.md)
+
 ![Billing App Banner](app/src/main/res/drawable/img_billing_banner_1786298580408.jpg)
 
 An Android application built with **Kotlin** and **Jetpack Compose**, featuring a modern **Sleek Interface** design theme (`#386B1F` organic forest green, `#D7E8CD` soft sage containers, `#FBFDF8` light background, pill chips, and smooth rounded cards).
@@ -68,3 +75,17 @@ An Android application built with **Kotlin** and **Jetpack Compose**, featuring 
 1. Open project in Android Studio or AI Studio Build.
 2. Build and run on target device or streaming emulator.
 3. Tap **+ Create Invoice** floating action button to launch the validated invoice input form.
+
+---
+
+## 📚 Documentation & Compliance
+
+| Document | Description |
+| :--- | :--- |
+| [User Manual](docs/USER_MANUAL.md) | Step-by-step guide for invoices, clients, auto-rules, Stripe Checkout & IBAN payouts |
+| [Stripe Integration TODO](STRIPE_INTEGRATION_TODO.md) | Checkout & Connect Express setup, FastAPI/Node.js backends, test cards & test IBAN |
+| [Security Policy](SECURITY.md) | Vulnerability reporting, secret isolation, HTTPS & webhook safeguards |
+| [ProGuard / R8 Guide](docs/PROGUARD_R8.md) | Release shrinking/obfuscation rules ([app/proguard-rules.pro](app/proguard-rules.pro)) |
+| [OpenSSF & Badges Guide](docs/SSF_BADGES.md) | Live OpenSSF Scorecard workflow & badge activation instructions |
+| [Privacy Policy](PRIVACY_POLICY.md) | Local Room storage, Stripe processing, IBAN handling & permissions |
+| [Data User Agreement](DATA_USER_AGREEMENT.md) | License, data ownership, third-party processor terms & disclaimers |

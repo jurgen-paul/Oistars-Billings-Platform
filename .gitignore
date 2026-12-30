@@ -16,5 +16,6 @@
 local.properties
 .env
 server/.env
+backend/.env
 server/.payout-account.json
 debug.keystore

@@ -23,10 +23,12 @@ import com.example.ui.theme.OistarsOrangePending
 import com.example.ui.theme.OistarsRedOverdue
 import com.example.ui.theme.SleekMutedText
 import com.example.util.PayoutStatus
+import com.example.util.StripePayoutClient
 import java.text.SimpleDateFormat
 import java.util.*
 
-private val PAYOUT_COUNTRIES = listOf("US", "GB", "CA", "DE", "FR", "AU")
+private val PAYOUT_COUNTRIES = listOf("DE", "FR", "NL", "IE", "ES", "IT", "BE", "AT", "GB", "CH", "US", "CA", "AU")
+private val IBAN_CURRENCIES = listOf("EUR", "GBP", "CHF", "SEK", "NOK", "DKK", "PLN")
 private const val DEFAULT_OWNER_EMAIL = "joeyaleskantelt1@gmail.com"
 private const val DEFAULT_COMPANY_NAME = "OISTARS"
 
@@ -38,13 +40,32 @@ fun PayoutDestinationDialog(
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
     onStartOnboarding: (country: String, email: String?) -> Unit,
-    onOpenDashboard: () -> Unit
+    onOpenDashboard: () -> Unit,
+    onLinkIban: (
+        iban: String,
+        accountHolderName: String,
+        currency: String,
+        accountHolderType: String,
+        onSuccess: () -> Unit
+    ) -> Unit = { _, _, _, _, _ -> }
 ) {
-    var selectedCountry by remember { mutableStateOf("US") }
+    var selectedCountry by remember { mutableStateOf("DE") }
+    var useIbanForm by remember { mutableStateOf(true) }
     var contactEmail by remember(payoutStatus?.ownerEmail) {
         mutableStateOf(payoutStatus?.ownerEmail ?: DEFAULT_OWNER_EMAIL)
     }
+    var accountHolderName by remember(payoutStatus?.companyName) {
+        mutableStateOf(payoutStatus?.companyName ?: DEFAULT_COMPANY_NAME)
+    }
+    var ibanInput by remember { mutableStateOf("") }
+    var selectedCurrency by remember { mutableStateOf("EUR") }
+    var accountHolderType by remember { mutableStateOf("company") }
+
     val companyName = payoutStatus?.companyName ?: DEFAULT_COMPANY_NAME
+    val normalizedIban = remember(ibanInput) { StripePayoutClient.normalizeIban(ibanInput) }
+    val isIbanValid = remember(normalizedIban) {
+        normalizedIban.isNotEmpty() && StripePayoutClient.isValidIban(normalizedIban)
+    }
     val dateFormat = remember { SimpleDateFormat("MMM dd, yyyy", Locale.getDefault()) }
 
     LaunchedEffect(Unit) {
@@ -218,18 +239,46 @@ fun PayoutDestinationDialog(
                                             modifier = Modifier.size(20.dp)
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = buildString {
-                                                append(destination.label)
-                                                if (!destination.last4.isNullOrBlank()) {
-                                                    append(" •••• ${destination.last4}")
+                                        Column {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    text = buildString {
+                                                        append(destination.label)
+                                                        if (!destination.last4.isNullOrBlank()) {
+                                                            append(" •••• ${destination.last4}")
+                                                        }
+                                                        append(" (${destination.currency})")
+                                                    },
+                                                    style = MaterialTheme.typography.titleMedium.copy(
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                )
+                                                if (destination.isIban) {
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Surface(
+                                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                                        shape = RoundedCornerShape(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "IBAN",
+                                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                                fontWeight = FontWeight.Bold,
+                                                                fontSize = 10.sp
+                                                            ),
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
                                                 }
-                                                append(" (${destination.currency})")
-                                            },
-                                            style = MaterialTheme.typography.titleMedium.copy(
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        )
+                                            }
+                                            if (!destination.country.isNullOrBlank()) {
+                                                Text(
+                                                    text = "Country: ${destination.country}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SleekMutedText
+                                                )
+                                            }
+                                        }
                                     }
                                 } else {
                                     Text(
@@ -261,6 +310,171 @@ fun PayoutDestinationDialog(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = SleekMutedText
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    // Payout method selector: IBAN Bank vs Stripe Hosted Onboarding
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Payout Method",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = useIbanForm,
+                                    onClick = { useIbanForm = true },
+                                    label = { Text("IBAN Bank", fontWeight = FontWeight.SemiBold) },
+                                    leadingIcon = if (useIbanForm) {
+                                        { Icon(Icons.Default.AccountBalance, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    modifier = Modifier.testTag("payout_method_iban_chip")
+                                )
+                                FilterChip(
+                                    selected = !useIbanForm,
+                                    onClick = { useIbanForm = false },
+                                    label = { Text("Stripe Hosted", fontWeight = FontWeight.SemiBold) },
+                                    modifier = Modifier.testTag("payout_method_hosted_chip")
+                                )
+                            }
+                        }
+                    }
+
+                    // IBAN entry form
+                    if (useIbanForm) {
+                        item {
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = accountHolderName,
+                                        onValueChange = { accountHolderName = it },
+                                        label = { Text("Account Holder Name") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("iban_holder_name_input")
+                                    )
+
+                                    OutlinedTextField(
+                                        value = ibanInput,
+                                        onValueChange = { raw ->
+                                            val cleaned = raw.uppercase().filter { it.isLetterOrDigit() || it == ' ' }
+                                            ibanInput = cleaned
+                                            val compact = StripePayoutClient.normalizeIban(cleaned)
+                                            if (compact.length >= 2) {
+                                                selectedCurrency = StripePayoutClient.defaultCurrencyForIban(compact)
+                                                val prefix = compact.take(2)
+                                                if (prefix in PAYOUT_COUNTRIES) {
+                                                    selectedCountry = prefix
+                                                }
+                                            }
+                                        },
+                                        label = { Text("IBAN") },
+                                        placeholder = { Text("DE89 3704 0044 0532 0130 00") },
+                                        singleLine = true,
+                                        isError = normalizedIban.length >= 15 && !isIbanValid,
+                                        supportingText = {
+                                            when {
+                                                normalizedIban.isEmpty() -> Text("Enter your bank IBAN (spaces allowed)")
+                                                isIbanValid -> Text(
+                                                    "Valid IBAN • ${normalizedIban.take(2)} • $selectedCurrency",
+                                                    color = OistarsGreenSuccess,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                normalizedIban.length >= 15 -> Text("Invalid IBAN checksum (MOD-97 check failed)")
+                                                else -> Text("Keep typing (${normalizedIban.length} chars)")
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("iban_number_input")
+                                    )
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        IBAN_CURRENCIES.forEach { curr ->
+                                            FilterChip(
+                                                selected = selectedCurrency == curr,
+                                                onClick = { selectedCurrency = curr },
+                                                label = { Text(curr, fontWeight = FontWeight.SemiBold) },
+                                                modifier = Modifier.testTag("iban_currency_$curr")
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        FilterChip(
+                                            selected = accountHolderType == "company",
+                                            onClick = { accountHolderType = "company" },
+                                            label = { Text("Company") },
+                                            modifier = Modifier.testTag("iban_holder_company_chip")
+                                        )
+                                        FilterChip(
+                                            selected = accountHolderType == "individual",
+                                            onClick = { accountHolderType = "individual" },
+                                            label = { Text("Individual") },
+                                            modifier = Modifier.testTag("iban_holder_individual_chip")
+                                        )
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            onLinkIban(
+                                                normalizedIban,
+                                                accountHolderName.trim().ifBlank { DEFAULT_COMPANY_NAME },
+                                                selectedCurrency,
+                                                accountHolderType
+                                            ) {
+                                                // Clear full IBAN from memory immediately after successful submission.
+                                                ibanInput = ""
+                                            }
+                                        },
+                                        enabled = !isLoading && isIbanValid && accountHolderName.isNotBlank(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(50.dp)
+                                            .testTag("link_iban_button")
+                                    ) {
+                                        if (isLoading) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                                strokeWidth = 2.dp
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Default.AccountBalance,
+                                                contentDescription = "Link IBAN"
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Link IBAN Destination", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -407,7 +621,7 @@ fun PayoutDestinationDialog(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Bank account and routing details are entered exclusively on Stripe's hosted page — never stored in this app.",
+                                text = "Full IBAN numbers are forwarded straight to Stripe via your backend and are never saved in this app or device storage.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SleekMutedText
                             )

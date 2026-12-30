@@ -293,6 +293,15 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
             },
             onOpenDashboard = {
                 viewModel.openPayoutDashboard(context)
+            },
+            onLinkIban = { iban, holderName, currency, holderType, onSuccess ->
+                viewModel.linkIbanPayoutDestination(
+                    iban = iban,
+                    accountHolderName = holderName,
+                    currency = currency,
+                    accountHolderType = holderType,
+                    onSuccess = onSuccess
+                )
             }
         )
     }

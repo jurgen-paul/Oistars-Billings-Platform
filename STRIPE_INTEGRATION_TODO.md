@@ -21,8 +21,8 @@ The following values are placeholders and must be updated before going live.
 | `STRIPE_SECRET_KEY` (`server/.env`) | `sk_test_...` | Your Stripe secret key from the [API Keys page](https://dashboard.stripe.com/test/apikeys). **Never** put this key in the root Android `.env`. |
 | `STRIPE_PUBLISHABLE_KEY` (`server/.env` & root `.env`) | `pk_test_...` | Your Stripe publishable key from the [API Keys page](https://dashboard.stripe.com/test/apikeys). |
 | `STRIPE_WEBHOOK_SECRET` (`server/.env`) | `whsec_...` | Your webhook signing secret from [Workbench → Webhooks](https://dashboard.stripe.com/workbench/webhooks). |
-| `DOMAIN` (`server/.env`) | `http://localhost:4242` | The public HTTPS base URL hosting `server/server.js`. |
-| `CHECKOUT_BACKEND_URL` (root `.env` / Secrets panel) | `http://localhost:4242` | The HTTPS base URL of your deployed `server/server.js` (reachable from Android devices). |
+| `DOMAIN` (`server/.env`) | `http://localhost:8000` | The public HTTPS origin hosting `server/server.js` (e.g. `https://YOUR-BACKEND-DOMAIN`). |
+| `CHECKOUT_BACKEND_URL` (root `.env` / Secrets panel) | `http://localhost:8000/create-checkout-session` | Set to `https://YOUR-BACKEND-DOMAIN/create-checkout-session` (or your HTTPS origin) once deployed. |
 
 ---
 
@@ -69,7 +69,7 @@ These parameters were configured in Checkout Studio and are already set correctl
 - [server/package.json](server/package.json) — Minimal Node.js manifest (`express`, `stripe`, `dotenv`)
 - [server/.env.example](server/.env.example) — Server-only Stripe environment variables template
 - [server/server.js](server/server.js) — Express server exposing:
-  - `POST /api/create-checkout-session` → returns `{ client_secret }`
+  - `POST /api/create-checkout-session` & `POST /create-checkout-session` → returns `{ client_secret }`
   - `GET /api/config` → returns `{ publishableKey }`
   - `GET /api/checkout-session-status` → retrieves verified Checkout Session status
   - `POST /api/webhook` → verifies `Stripe-Signature` using raw request bytes and handles `checkout.session.completed`
@@ -102,9 +102,11 @@ Copy the printed `whsec_...` value into `server/.env` as `STRIPE_WEBHOOK_SECRET`
 ### 6. Payout Destination Setup (Stripe Connect Express)
 - **Owner account defaults:** `joeyaleskantelt1@gmail.com` • Company: **OISTARS** (configurable via `STRIPE_OWNER_EMAIL` and `STRIPE_COMPANY_NAME` in `server/.env`).
 - New backend endpoints in [server/server.js](server/server.js):
-  - `GET /api/payout/status` — returns `configured`, `payouts_enabled`, `details_submitted`, `owner_email`, `company_name`, non-sensitive `destination` summary (`bank_name`/brand, `last4`, `currency`), payout schedule, and recent payouts.
+  - `GET /api/payout/status` — returns `configured`, `payouts_enabled`, `details_submitted`, `owner_email`, `company_name`, non-sensitive `destination` summary (`bank_name`/brand, `last4`, `country`, `currency`, `is_iban`), payout schedule, and recent payouts.
   - `POST /api/payout/onboarding-link` — creates an Express account for **OISTARS** (pre-filled with `joeyaleskantelt1@gmail.com`) and returns a single-use Stripe-hosted `account_onboarding` URL.
+  - `POST /api/payout/iban` — validates the submitted IBAN (ISO 13616 + MOD-97 checksum), forwards it directly to `stripe.accounts.createExternalAccount(...)` without logging or storing the full IBAN locally, and returns only masked metadata (`last4`, `country`, `currency`). *(Note: Stripe Express accounts may require entering your IBAN inside the Stripe-hosted onboarding page or Dashboard; direct API attachment works out of the box on Custom accounts or accounts with external-account API permissions.)*
   - `POST /api/payout/dashboard-link` — returns a Stripe Express login link for managing an already-onboarded bank account or debit card.
+- Official Stripe test IBAN (test mode only): `DE89 3704 0044 0532 0130 00` (`EUR`, Germany).
 - New hosted return/refresh page: [server/public/payout-return.html](server/public/payout-return.html).
 - New Android helper & dialog: [StripePayoutClient.kt](app/src/main/java/com/example/util/StripePayoutClient.kt) and [PayoutDestinationDialog.kt](app/src/main/java/com/example/ui/components/PayoutDestinationDialog.kt) (opened from the **Payout Destination** card on the Dashboard).
 - To enable in Stripe:
@@ -113,12 +115,23 @@ Copy the printed `whsec_...` value into `server/.env` as `STRIPE_WEBHOOK_SECRET`
   3. (Optional) Set `STRIPE_CONNECTED_ACCOUNT_ID=acct_...` in `server/.env` if linking an existing Express account.
   4. Replace the local `server/.payout-account.json` file persistence with your production database before deploying to multiple instances.
   5. Subscribe your webhook endpoint to `account.updated`, `payout.paid`, and `payout.failed`.
-- For **single-business direct payouts** (no Connect accounts), you can configure the payout bank account or debit card directly in the Stripe Dashboard under **Settings → Bank accounts and scheduling**.
+- For **single-business direct payouts** (no Connect accounts), you can configure the IBAN payout bank account directly in the Stripe Dashboard under **Settings → Bank accounts and scheduling**.
 
-### 7. Next Steps
+### 7. Optional Python FastAPI Hosted Checkout Backend
+- [backend/main.py](backend/main.py) — FastAPI endpoint `POST /create-checkout-session` using `StripeClient` with `integration_identifier: "web_checkout_qzvtkmra"` returning `{"url": session.url}` (hosted Stripe Checkout).
+- [backend/requirements.txt](backend/requirements.txt) & [backend/.env.example](backend/.env.example) — server-only variables (`STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `APP_URL`).
+- Run locally:
+  ```bash
+  cd backend
+  pip install -r requirements.txt
+  uvicorn main:app --host 0.0.0.0 --port 8000
+  ```
+- The Android client automatically handles both `{"url": "..."}` (FastAPI hosted Checkout, strictly validated to `https://*.stripe.com`) and `{"client_secret": "..."}` (Node.js embedded form in `server/server.js`).
+
+### 8. Next Steps
 - Replace `price_...` with real Price IDs (or dynamically map invoice amounts/items to Stripe Prices or inline `price_data` for one-time invoices).
 - Connect `checkout.session.completed` in `server/server.js` to your persistent database to mark invoices as `Paid`, record the transaction ID, and trigger fulfillment/receipt emails.
-- Restrict access/origin and add authentication to `POST /api/create-checkout-session`, `POST /api/payout/onboarding-link`, and `POST /api/payout/dashboard-link` before exposing the server publicly.
+- Restrict access/origin and add authentication to `POST /create-checkout-session`, `POST /api/create-checkout-session`, `POST /api/payout/onboarding-link`, `POST /api/payout/iban`, and `POST /api/payout/dashboard-link` before exposing the server publicly.
 - If you want in-app deep linking back from `return.html` or `payout-return.html` to Oistars Billing, add an Android App Link / intent filter matching your hosted return URL.
 
 ### Resources

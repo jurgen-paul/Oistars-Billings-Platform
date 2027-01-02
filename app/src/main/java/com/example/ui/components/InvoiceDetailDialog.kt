@@ -1,18 +1,21 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Payment
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.ReceiptLong
-import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,15 +23,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.Invoice
 import com.example.data.model.InvoiceItem
-import com.example.ui.theme.SleekBorderLight
-import com.example.ui.theme.SleekForestGreen
+import com.example.util.Money
 import com.example.util.PdfInvoiceExporter
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -37,15 +41,22 @@ fun InvoiceDetailDialog(
     invoice: Invoice,
     items: List<InvoiceItem>,
     onDismiss: () -> Unit,
-    onRecordPayment: (Double, String) -> Unit,
-    onPayWithStripe: () -> Unit = {}
+    onRecordPayment: (Long, String) -> Unit,
+    onPayWithStripe: () -> Unit = {},
+    onShowPaymentLinkQr: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val balanceDueMinor = (invoice.totalAmountMinor - invoice.amountPaidMinor).coerceAtLeast(0L)
     var showPaymentForm by remember { mutableStateOf(false) }
-    var payAmount by remember { mutableStateOf((invoice.totalAmount - invoice.amountPaid).toString()) }
+    var payAmount by remember(invoice.id, balanceDueMinor) {
+        mutableStateOf(Money.formatPlainMajor(balanceDueMinor, invoice.currency))
+    }
     var selectedMethod by remember { mutableStateOf("Credit Card") }
 
-    val dateFormat = SimpleDateFormat("MMM dd, yyyy", Locale.getDefault())
+    val parsedPaymentMinor = Money.parseMajorToMinor(payAmount, invoice.currency)
+    val isPaymentValid = parsedPaymentMinor != null && parsedPaymentMinor > 0L && parsedPaymentMinor <= balanceDueMinor
+    val dateFormat = remember { SimpleDateFormat("MMM dd, yyyy", Locale.getDefault()) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -65,7 +76,6 @@ fun InvoiceDetailDialog(
                     .fillMaxSize()
                     .padding(20.dp)
             ) {
-                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -73,7 +83,7 @@ fun InvoiceDetailDialog(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Default.ReceiptLong,
+                            imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
                             contentDescription = "Invoice",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(28.dp)
@@ -85,9 +95,9 @@ fun InvoiceDetailDialog(
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                             )
                             Text(
-                                text = "Issued ${dateFormat.format(Date(invoice.issueDate))}",
+                                text = "Issued ${dateFormat.format(Date(invoice.issueDate))} • ${invoice.currency}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -100,13 +110,12 @@ fun InvoiceDetailDialog(
                     }
                 }
 
-                Divider(modifier = Modifier.padding(vertical = 12.dp))
+                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
 
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    // Client & Status Banner
                     item {
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
@@ -119,11 +128,11 @@ fun InvoiceDetailDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "Billed To",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
                                         text = invoice.clientName,
@@ -132,7 +141,7 @@ fun InvoiceDetailDialog(
                                     Text(
                                         text = invoice.clientEmail,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 StatusChip(status = invoice.status)
@@ -140,7 +149,6 @@ fun InvoiceDetailDialog(
                         }
                     }
 
-                    // Export PDF & Email Actions Row
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -148,11 +156,14 @@ fun InvoiceDetailDialog(
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    PdfInvoiceExporter.exportAndSharePdf(context, invoice, items)
+                                    scope.launch {
+                                        PdfInvoiceExporter.exportAndSharePdf(context, invoice, items)
+                                    }
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 48.dp)
                                     .testTag("export_pdf_button")
                             ) {
                                 Icon(
@@ -167,18 +178,19 @@ fun InvoiceDetailDialog(
 
                             Button(
                                 onClick = {
-                                    PdfInvoiceExporter.sendInvoiceByEmail(context, invoice, items)
+                                    scope.launch {
+                                        PdfInvoiceExporter.sendInvoiceByEmail(context, invoice, items)
+                                    }
                                 },
                                 shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 48.dp)
                                     .testTag("send_email_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Email,
                                     contentDescription = "Send Email",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -187,7 +199,6 @@ fun InvoiceDetailDialog(
                         }
                     }
 
-                    // Line Items
                     item {
                         Text(
                             text = "Itemized Services",
@@ -195,7 +206,7 @@ fun InvoiceDetailDialog(
                         )
                     }
 
-                    items(items) { item ->
+                    items(items, key = { it.id }) { item ->
                         Card(
                             shape = RoundedCornerShape(10.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -214,23 +225,25 @@ fun InvoiceDetailDialog(
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                                     )
                                     Text(
-                                        text = "${item.quantity} x $${String.format("%.2f", item.unitPrice)}",
+                                        text = "${Money.formatQuantity(item.quantityMilli)} × ${Money.format(item.unitPriceMinor, invoice.currency)} (+${Money.formatTaxRateBps(item.taxRateBps)}% tax)",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 Text(
-                                    text = "$${String.format("%.2f", item.totalPrice)}",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                    text = Money.format(item.totalPriceMinor, invoice.currency),
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    )
                                 )
                             }
                         }
                     }
 
-                    // Calculation Summary
                     item {
                         Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
@@ -239,7 +252,7 @@ fun InvoiceDetailDialog(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text("Subtotal", style = MaterialTheme.typography.bodyMedium)
-                                    Text("$${String.format("%.2f", invoice.subtotal)}", style = MaterialTheme.typography.bodyMedium)
+                                    Text(Money.format(invoice.subtotalMinor, invoice.currency), style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Row(
@@ -247,22 +260,39 @@ fun InvoiceDetailDialog(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text("Tax", style = MaterialTheme.typography.bodyMedium)
-                                    Text("$${String.format("%.2f", invoice.taxAmount)}", style = MaterialTheme.typography.bodyMedium)
+                                    Text(Money.format(invoice.taxAmountMinor, invoice.currency), style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
                                 }
-                                Divider(modifier = Modifier.padding(vertical = 8.dp))
+                                if (invoice.discountAmountMinor > 0L) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("Discount", style = MaterialTheme.typography.bodyMedium)
+                                        Text("-${Money.format(invoice.discountAmountMinor, invoice.currency)}", style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
+                                    }
+                                }
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text("Total Amount", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-                                    Text("$${String.format("%.2f", invoice.totalAmount)}", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                                    Text(Money.format(invoice.totalAmountMinor, invoice.currency), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"))
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text("Amount Paid", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-                                    Text("$${String.format("%.2f", invoice.amountPaid)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                    Text(Money.format(invoice.amountPaidMinor, invoice.currency), style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Balance Due", style = MaterialTheme.typography.bodyMedium, color = if (balanceDueMinor > 0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                                    Text(Money.format(balanceDueMinor, invoice.currency), style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"), color = if (balanceDueMinor > 0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -273,13 +303,12 @@ fun InvoiceDetailDialog(
                             Text(
                                 text = "Notes: ${invoice.notes}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 }
 
-                // Payment Action Section
                 if (invoice.status != "Paid") {
                     Spacer(modifier = Modifier.height(10.dp))
                     if (!showPaymentForm) {
@@ -295,6 +324,18 @@ fun InvoiceDetailDialog(
                                 Icon(imageVector = Icons.Default.CreditCard, contentDescription = "Pay with Stripe")
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Pay with Stripe", fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = onShowPaymentLinkQr,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("payment_link_qr_button"),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.QrCode2, contentDescription = "Payment link and QR code")
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Payment Link & QR (Google Pay Ready)", fontWeight = FontWeight.Bold)
                             }
                             OutlinedButton(
                                 onClick = { showPaymentForm = true },
@@ -321,7 +362,14 @@ fun InvoiceDetailDialog(
                             OutlinedTextField(
                                 value = payAmount,
                                 onValueChange = { payAmount = it },
-                                label = { Text("Amount ($)") },
+                                label = { Text("Amount (${invoice.currency})") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                isError = !isPaymentValid,
+                                supportingText = {
+                                    if (!isPaymentValid) {
+                                        Text("Enter amount up to ${Money.format(balanceDueMinor, invoice.currency)}.")
+                                    }
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("payment_amount_input"),
@@ -329,7 +377,9 @@ fun InvoiceDetailDialog(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 listOf("Credit Card", "Bank Transfer", "Stripe Direct", "Cash").forEach { method ->
@@ -351,11 +401,12 @@ fun InvoiceDetailDialog(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Button(
                                     onClick = {
-                                        val amt = payAmount.toDoubleOrNull() ?: (invoice.totalAmount - invoice.amountPaid)
-                                        onRecordPayment(amt, selectedMethod)
+                                        val amountMinor = parsedPaymentMinor ?: return@Button
+                                        onRecordPayment(amountMinor, selectedMethod)
                                         showPaymentForm = false
                                         onDismiss()
                                     },
+                                    enabled = isPaymentValid,
                                     modifier = Modifier.testTag("submit_payment_button")
                                 ) {
                                     Text("Submit Payment")

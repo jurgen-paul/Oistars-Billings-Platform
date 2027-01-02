@@ -20,8 +20,8 @@ import com.example.ui.theme.SleekMutedText
 import com.example.util.GoogleFormHelper
 
 /**
- * Book Chapter 3: Owner-configured Google Form for new-client intake, onboarding, or feedback.
- * Validates strictly to HTTPS Google Forms URLs (docs.google.com/forms/... or forms.gle/...).
+ * Book Chapter 3: Contact Client Services Google Form link.
+ * Preconfigured for OISTARS and validates strictly to HTTPS Google Forms URLs.
  */
 @Composable
 fun GoogleFormPage(
@@ -83,11 +83,11 @@ fun GoogleFormPage(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = "Client Intake Google Form",
+                                text = "Contact Client Services",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold)
                             )
                             Text(
-                                text = if (savedIsValid) "Active & ready to share" else "Link your own Google Form",
+                                text = if (savedIsValid) "Client services form ready to open or share" else "Add your Contact Client Services Google Form",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (savedIsValid) OistarsGreenSuccess else SleekMutedText,
                                 fontWeight = if (savedIsValid) FontWeight.SemiBold else FontWeight.Normal
@@ -95,7 +95,7 @@ fun GoogleFormPage(
                         }
                     }
                     Text(
-                        text = "Collect new client billing details, tax IDs, or onboarding feedback using your Google Form and share the link straight from $companyName.",
+                        text = "Give clients a quick way to reach $companyName client services for billing questions, invoice requests, or support.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
                     )
@@ -213,11 +213,11 @@ fun GoogleFormPage(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Recommended Intake Fields",
+                        text = "How Clients Use This Form",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = "• Business name, billing contact, and email\n• Preferred invoice currency (USD, EUR, GBP, etc.)\n• Tax/VAT number and billing address\n• Preferred payment schedule (One-time, Monthly, Annual)",
+                        text = "• Contact client services about invoices or payments\n• Share billing details, VAT/tax numbers, or updates\n• Request quotes, recurring plans, or account support\n• Tap Open Form to preview or Share to send to clients",
                         style = MaterialTheme.typography.bodySmall,
                         color = SleekMutedText
                     )

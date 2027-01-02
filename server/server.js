@@ -5,6 +5,16 @@ const path = require("path");
 const crypto = require("crypto");
 const express = require("express");
 const Stripe = require("stripe");
+const { getBalances } = require("./balances");
+const {
+  PontoError,
+  isPontoConfigured,
+  listAccounts: listPontoAccounts,
+  listTransactions: listPontoTransactions,
+  triggerSynchronization: triggerPontoSync,
+  getSynchronization: getPontoSync,
+  getPontoStatus,
+} = require("./ponto");
 
 const STRIPE_API_VERSION = "2026-12-16.endive";
 const SESSION_ID_PATTERN = /^cs_(test|live)_[A-Za-z0-9]+$/;
@@ -34,8 +44,8 @@ const ALLOWED_IBAN_CURRENCIES = new Set(["EUR", "GBP", "CHF", "SEK", "NOK", "DKK
 const IBAN_FORMAT_PATTERN = /^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$/;
 const ALLOWED_HOLDER_TYPES = new Set(["company", "individual"]);
 const PLACEHOLDER_RETURN_ORIGIN = "https://example.com";
-const PAYOUT_STATE_FILE = path.join(__dirname, ".payout-account.json");
-const DEFAULT_OWNER_EMAIL = (process.env.STRIPE_OWNER_EMAIL || "").trim();
+const PAYOUT_STATE_FILE = process.env.PAYOUT_STATE_FILE || path.join(__dirname, ".payout-account.json");
+const DEFAULT_OWNER_EMAIL = (process.env.STRIPE_OWNER_EMAIL || "joeyaleskantelt1@gmail.com").trim();
 const DEFAULT_COMPANY_NAME = (process.env.STRIPE_COMPANY_NAME || "OISTARS").trim();
 
 const app = express();
@@ -142,7 +152,7 @@ function getStripeClient() {
 }
 
 function getValidatedDomain() {
-  const rawDomain = (process.env.DOMAIN || "").trim();
+  const rawDomain = (process.env.DOMAIN || process.env.CHECKOUT_BACKEND_URL || "").trim();
   if (!rawDomain) {
     return PLACEHOLDER_RETURN_ORIGIN;
   }
@@ -281,16 +291,163 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(__dirname, "public")));
 app.use("/api", rateLimit);
+
+// Short-lived opaque tokens so payout-return.html can confirm status without ADMIN_API_KEY.
+const PAYOUT_RETURN_TOKEN_TTL_MS = 2 * 60 * 60 * 1000;
+const payoutReturnTokens = new Map();
+
+function issuePayoutReturnToken(accountId) {
+  const now = Date.now();
+  for (const [key, entry] of payoutReturnTokens.entries()) {
+    if (entry.expiresAt <= now) payoutReturnTokens.delete(key);
+  }
+  const token = crypto.randomBytes(24).toString("hex");
+  payoutReturnTokens.set(token, { accountId, expiresAt: now + PAYOUT_RETURN_TOKEN_TTL_MS });
+  return token;
+}
+
+function readPayoutReturnToken(rawToken) {
+  if (typeof rawToken !== "string" || !TOKEN_PATTERN.test(rawToken)) return null;
+  const entry = payoutReturnTokens.get(rawToken);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    payoutReturnTokens.delete(rawToken);
+    return null;
+  }
+  return entry;
+}
+
+app.get("/api/payout/return-status", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const entry = readPayoutReturnToken(req.query.rt);
+  if (!entry) {
+    return res.status(401).json({ error: "Return link expired or invalid. Open Easy Payouts in the app and tap Refresh." });
+  }
+  const stripe = getStripeClient();
+  if (!stripe) {
+    return res.status(500).json({ error: "STRIPE_SECRET_KEY is not configured on the server. See server/DEPLOY.md." });
+  }
+  try {
+    const account = await stripe.accounts.retrieve(entry.accountId, {
+      expand: ["external_accounts"],
+    });
+    const dest = summarizeExternalAccount(account);
+    return res.json({
+      payouts_enabled: Boolean(account.payouts_enabled),
+      details_submitted: Boolean(account.details_submitted),
+      requirements_count: Array.isArray(account.requirements?.currently_due)
+        ? account.requirements.currently_due.length
+        : 0,
+      destination: dest
+        ? { label: dest.label, last4: dest.last4, currency: dest.currency }
+        : null,
+    });
+  } catch (err) {
+    console.error("Failed to retrieve payout return status:", err.type || err.message);
+    return res.status(500).json({ error: "Unable to confirm payout status from Stripe right now." });
+  }
+});
+
 app.use("/api/payout", requireAdmin);
+
+app.use("/api/ponto", requireAdmin);
+
+app.get("/api/health", (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  const publishableKey = (process.env.STRIPE_PUBLISHABLE_KEY || "").trim();
+  const stripe = getStripeClient();
+  const adminKey = (process.env.ADMIN_API_KEY || "").trim();
+  const webhookSecret = (process.env.STRIPE_WEBHOOK_SECRET || "").trim();
+  const domain = getValidatedDomain();
+  return res.json({
+    ok: true,
+    service: "oistars-billing-backend",
+    domain: domain === PLACEHOLDER_RETURN_ORIGIN ? null : domain,
+    checkoutConfigured: Boolean(stripe && publishableKey && publishableKey !== "pk_test_..."),
+    payoutConfigured: Boolean(stripe),
+    adminKeyConfigured: adminKey.length >= 32,
+    webhookConfigured: Boolean(webhookSecret && webhookSecret !== "whsec_..."),
+    balancesConfigured: isPontoConfigured(),
+  });
+});
+
+app.get("/api/balances", requireAdmin, async (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json(await getBalances(getStripeClient(), readConnectedAccountId()));
+});
+
+function sendPontoError(res, err, fallbackMessage) {
+  if (err instanceof PontoError) {
+    return res.status(err.statusCode).json({ error: err.message, code: err.code });
+  }
+  console.error("Ponto endpoint error:", err?.name || "error");
+  return res.status(502).json({ error: fallbackMessage });
+}
+
+app.get("/api/ponto/status", async (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    return res.json(await getPontoStatus());
+  } catch (err) {
+    return sendPontoError(res, err, "Unable to check Ponto connection status.");
+  }
+});
+
+app.get("/api/ponto/accounts", async (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const accounts = await listPontoAccounts();
+    return res.json({ accounts });
+  } catch (err) {
+    return sendPontoError(res, err, "Unable to load bank accounts from Ponto.");
+  }
+});
+
+app.get("/api/ponto/accounts/:accountId/transactions", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const limit = req.query.limit;
+    const after = typeof req.query.after === "string" ? req.query.after : null;
+    const page = await listPontoTransactions(req.params.accountId, { limit, after });
+    return res.json(page);
+  } catch (err) {
+    return sendPontoError(res, err, "Unable to load transactions from Ponto.");
+  }
+});
+
+app.post("/api/ponto/accounts/:accountId/sync", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const subtype = typeof req.body?.subtype === "string" ? req.body.subtype : "accountTransactions";
+    const synchronization = await triggerPontoSync(req.params.accountId, subtype);
+    return res.status(202).json({ synchronization });
+  } catch (err) {
+    return sendPontoError(res, err, "Unable to start Ponto account synchronization.");
+  }
+});
+
+app.get("/api/ponto/synchronizations/:syncId", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const synchronization = await getPontoSync(req.params.syncId);
+    return res.json({ synchronization });
+  } catch (err) {
+    return sendPontoError(res, err, "Unable to retrieve Ponto synchronization status.");
+  }
+});
 
 app.get("/api/config", (_req, res) => {
   const publishableKey = (process.env.STRIPE_PUBLISHABLE_KEY || "").trim();
   if (!publishableKey || publishableKey === "pk_test_...") {
     return res.status(500).json({
-      error: "STRIPE_PUBLISHABLE_KEY is not configured. See STRIPE_INTEGRATION_TODO.md.",
+      error: "STRIPE_PUBLISHABLE_KEY is not configured. See server/DEPLOY.md.",
     });
   }
-  return res.json({ publishableKey });
+  const domain = getValidatedDomain();
+  return res.json({
+    publishableKey,
+    checkoutUrl: domain === PLACEHOLDER_RETURN_ORIGIN ? null : `${domain}/checkout.html`,
+  });
 });
 
 // Business only: register what a customer owes. Returns the paid state if already registered.
@@ -454,7 +611,7 @@ app.get("/api/payout/status", async (_req, res) => {
   const stripe = getStripeClient();
   if (!stripe) {
     return res.status(500).json({
-      error: "STRIPE_SECRET_KEY is not configured on the server. See STRIPE_INTEGRATION_TODO.md.",
+      error: "STRIPE_SECRET_KEY is not configured on the server. See server/DEPLOY.md.",
     });
   }
 
@@ -473,8 +630,8 @@ app.get("/api/payout/status", async (_req, res) => {
       owner_email: DEFAULT_OWNER_EMAIL,
       company_name: DEFAULT_COMPANY_NAME,
       note: DEFAULT_OWNER_EMAIL
-        ? `No payout destination connected yet for ${DEFAULT_COMPANY_NAME} (${DEFAULT_OWNER_EMAIL}). Tap Setup Payout Destination to complete Stripe onboarding.`
-        : `No payout destination connected yet for ${DEFAULT_COMPANY_NAME}. Tap Setup Payout Destination to complete Stripe onboarding.`,
+        ? `No IBAN linked yet for ${DEFAULT_COMPANY_NAME} (${DEFAULT_OWNER_EMAIL}). Enter your IBAN below to connect payouts.`
+        : `No IBAN linked yet for ${DEFAULT_COMPANY_NAME}. Enter your IBAN below to connect payouts.`,
     });
   }
 
@@ -491,7 +648,7 @@ app.get("/api/payout/status", async (_req, res) => {
       );
       recentPayouts = (payoutList.data || []).map((p) => ({
         id: p.id,
-        amount: p.amount / 100,
+        amount_minor: p.amount,
         currency: (p.currency || "usd").toUpperCase(),
         status: p.status,
         arrival_date: p.arrival_date ? p.arrival_date * 1000 : null,
@@ -534,7 +691,7 @@ app.post("/api/payout/onboarding-link", async (req, res) => {
   const stripe = getStripeClient();
   if (!stripe) {
     return res.status(500).json({
-      error: "STRIPE_SECRET_KEY is not configured on the server. See STRIPE_INTEGRATION_TODO.md.",
+      error: "STRIPE_SECRET_KEY is not configured on the server. See server/DEPLOY.md.",
     });
   }
 
@@ -592,10 +749,11 @@ app.post("/api/payout/onboarding-link", async (req, res) => {
       saveConnectedAccountId(accountId);
     }
 
+    const returnToken = issuePayoutReturnToken(accountId);
     const accountLink = await stripe.accountLinks.create({
       account: accountId,
-      refresh_url: `${domain}/payout-return.html?refresh=1`,
-      return_url: `${domain}/payout-return.html`,
+      refresh_url: `${domain}/payout-return.html?refresh=1&rt=${returnToken}`,
+      return_url: `${domain}/payout-return.html?rt=${returnToken}`,
       type: "account_onboarding",
     });
 
@@ -638,18 +796,21 @@ app.post("/api/payout/dashboard-link", async (_req, res) => {
   }
 });
 
+const SAFE_STRIPE_IBAN_ERRORS = {
+  invalid_bank_account_iban: "Stripe rejected this IBAN format. Double-check the bank account number.",
+  account_number_invalid: "Stripe rejected this bank account number.",
+  routing_number_invalid: "Stripe rejected the routing/bank identifier for this IBAN.",
+  bank_account_unusable: "This bank account cannot be used for Stripe payouts.",
+  country_unsupported: "Stripe does not support Express payouts for this IBAN country.",
+  currency_not_supported: "Selected payout currency is not supported for this IBAN country.",
+  account_invalid: "The connected Stripe Express account needs attention before adding an IBAN.",
+};
+
 app.post("/api/payout/iban", async (req, res) => {
   const stripe = getStripeClient();
   if (!stripe) {
     return res.status(500).json({
-      error: "STRIPE_SECRET_KEY is not configured on the server. See STRIPE_INTEGRATION_TODO.md.",
-    });
-  }
-
-  const accountId = readConnectedAccountId();
-  if (!accountId) {
-    return res.status(400).json({
-      error: "Start Stripe payout onboarding first so a connected account ID exists before linking an IBAN.",
+      error: "STRIPE_SECRET_KEY is not configured on the server. See server/DEPLOY.md.",
     });
   }
 
@@ -661,7 +822,8 @@ app.post("/api/payout/iban", async (req, res) => {
   }
 
   const country = iban.slice(0, 2);
-  if (!ALLOWED_PAYOUT_COUNTRIES.has(country) || !IBAN_DEFAULT_CURRENCIES[country]) {
+  const defaultCurrency = IBAN_DEFAULT_CURRENCIES[country];
+  if (!ALLOWED_PAYOUT_COUNTRIES.has(country) || !defaultCurrency) {
     return res.status(400).json({
       error: `IBAN country '${country}' is not enabled for payouts on this server.`,
     });
@@ -670,10 +832,13 @@ app.post("/api/payout/iban", async (req, res) => {
   const requestedCurrency =
     typeof req.body?.currency === "string"
       ? req.body.currency.trim().toUpperCase()
-      : IBAN_DEFAULT_CURRENCIES[country];
-  const currency = ALLOWED_IBAN_CURRENCIES.has(requestedCurrency)
-    ? requestedCurrency
-    : IBAN_DEFAULT_CURRENCIES[country];
+      : defaultCurrency;
+  const currency = requestedCurrency || defaultCurrency;
+  if (!ALLOWED_IBAN_CURRENCIES.has(currency) || (currency !== defaultCurrency && currency !== "EUR")) {
+    return res.status(400).json({
+      error: `Currency '${currency}' does not match ${country} IBANs (expected ${defaultCurrency}${defaultCurrency !== "EUR" ? " or EUR" : ""}).`,
+    });
+  }
 
   const accountHolderName =
     typeof req.body?.accountHolderName === "string"
@@ -691,7 +856,45 @@ app.post("/api/payout/iban", async (req, res) => {
       : "company";
   const accountHolderType = ALLOWED_HOLDER_TYPES.has(rawHolderType) ? rawHolderType : "company";
 
+  const requestedEmail =
+    typeof req.body?.email === "string" ? req.body.email.trim().slice(0, 254) : "";
+  const validEmail = EMAIL_PATTERN.test(requestedEmail)
+    ? requestedEmail
+    : EMAIL_PATTERN.test(DEFAULT_OWNER_EMAIL)
+      ? DEFAULT_OWNER_EMAIL
+      : undefined;
+
   try {
+    let accountId = readConnectedAccountId();
+    if (!accountId) {
+      const companyName = DEFAULT_COMPANY_NAME || "OISTARS";
+      const accountParams = {
+        type: "express",
+        country,
+        capabilities: {
+          card_payments: { requested: true },
+          transfers: { requested: true },
+        },
+        business_type: accountHolderType,
+        business_profile: {
+          name: companyName,
+        },
+        metadata: {
+          company: companyName,
+        },
+      };
+      if (accountHolderType === "company") {
+        accountParams.company = { name: accountHolderName || companyName };
+      }
+      if (validEmail) {
+        accountParams.email = validEmail;
+        accountParams.metadata.owner_email = validEmail;
+      }
+      const account = await stripe.accounts.create(accountParams);
+      accountId = account.id;
+      saveConnectedAccountId(accountId);
+    }
+
     // Send IBAN straight to Stripe without logging or persisting the raw number locally.
     const externalAccount = await stripe.accounts.createExternalAccount(accountId, {
       external_account: {
@@ -717,10 +920,14 @@ app.post("/api/payout/iban", async (req, res) => {
       },
     });
   } catch (err) {
-    console.error("Failed to attach IBAN external account:", err.type || "api_error");
+    const code = typeof err?.code === "string" ? err.code : "";
+    console.error("Failed to attach IBAN external account:", err?.type || "api_error", code);
+    const safeDetail = SAFE_STRIPE_IBAN_ERRORS[code];
     return res.status(400).json({
-      error:
-        "Stripe could not attach this IBAN via API. Express accounts may require entering your IBAN inside the Stripe-hosted onboarding page or Dashboard.",
+      error: safeDetail
+        ? `${safeDetail} You can also add or verify your bank account using Complete Verification in Easy Payouts.`
+        : "Stripe could not attach this IBAN via API. Tap Complete Verification in Easy Payouts to finish setup on Stripe.",
+      code: safeDetail ? code : undefined,
     });
   }
 });

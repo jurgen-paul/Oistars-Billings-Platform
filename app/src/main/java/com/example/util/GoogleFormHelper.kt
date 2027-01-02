@@ -50,11 +50,11 @@ object GoogleFormHelper {
         val label = companyName.ifBlank { "OISTARS" }
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "$label — Client Onboarding Form")
-            putExtra(Intent.EXTRA_TEXT, "Complete the $label onboarding form:\n$trimmed")
+            putExtra(Intent.EXTRA_SUBJECT, "$label — Contact Client Services")
+            putExtra(Intent.EXTRA_TEXT, "Contact $label client services via our Google Form:\n$trimmed")
         }
         return try {
-            context.startActivity(Intent.createChooser(shareIntent, "Share Google Form"))
+            context.startActivity(Intent.createChooser(shareIntent, "Share Contact Client Services Form"))
             Result.success(Unit)
         } catch (e: ActivityNotFoundException) {
             Result.failure(IllegalStateException("No app available to share this link.", e))

@@ -9,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -76,7 +77,7 @@ fun DocumentsPage(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Default.MenuBook,
+                                imageVector = Icons.AutoMirrored.Filled.MenuBook,
                                 contentDescription = "Documents",
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(22.dp)
@@ -138,7 +139,7 @@ fun DocumentsPage(
                                 imageVector = when (doc.category) {
                                     "Legal" -> Icons.Default.Gavel
                                     "Security" -> Icons.Default.Shield
-                                    "Guide" -> Icons.Default.MenuBook
+                                    "Guide" -> Icons.AutoMirrored.Filled.MenuBook
                                     else -> Icons.Default.Code
                                 },
                                 contentDescription = doc.category,

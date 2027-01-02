@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,6 +27,7 @@ import com.example.data.model.Client
 import com.example.data.model.Invoice
 import com.example.data.model.PaymentTransaction
 import com.example.ui.theme.*
+import com.example.util.Money
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -72,10 +74,10 @@ fun ClientDetailDialog(
     }
 
     // Financial Metrics
-    val totalBilled = clientInvoices.sumOf { it.totalAmount }
-    val totalPaid = clientInvoices.sumOf { it.amountPaid }
-    val outstanding = totalBilled - totalPaid
-    val collectionRate = if (totalBilled > 0) (totalPaid / totalBilled * 100).toInt() else 100
+    val clientCurrency = Money.normalizeCurrency(client.currency)
+    val totalBilledMinor = clientInvoices.sumOf { it.totalAmountMinor }
+    val totalPaidMinor = clientInvoices.sumOf { it.amountPaidMinor }
+    val outstandingMinor = (totalBilledMinor - totalPaidMinor).coerceAtLeast(0L)
 
     val dateFormat = remember { SimpleDateFormat("MMM dd, yyyy • HH:mm", Locale.getDefault()) }
 
@@ -173,10 +175,11 @@ fun ClientDetailDialog(
                         Column {
                             Text("Total Billed", style = MaterialTheme.typography.labelSmall, color = SleekOnSageContainer.copy(alpha = 0.7f))
                             Text(
-                                "$${String.format(Locale.US, "%.2f", totalBilled)}",
+                                Money.format(totalBilledMinor, clientCurrency),
                                 style = MaterialTheme.typography.titleLarge.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = SleekOnSageContainer
+                                    color = SleekOnSageContainer,
+                                    fontFeatureSettings = "tnum"
                                 )
                             )
                         }
@@ -184,10 +187,11 @@ fun ClientDetailDialog(
                         Column {
                             Text("Total Paid", style = MaterialTheme.typography.labelSmall, color = SleekOnSageContainer.copy(alpha = 0.7f))
                             Text(
-                                "$${String.format(Locale.US, "%.2f", totalPaid)}",
+                                Money.format(totalPaidMinor, clientCurrency),
                                 style = MaterialTheme.typography.titleLarge.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = SleekForestGreen
+                                    color = SleekForestGreen,
+                                    fontFeatureSettings = "tnum"
                                 )
                             )
                         }
@@ -195,10 +199,11 @@ fun ClientDetailDialog(
                         Column {
                             Text("Outstanding", style = MaterialTheme.typography.labelSmall, color = SleekOnSageContainer.copy(alpha = 0.7f))
                             Text(
-                                "$${String.format(Locale.US, "%.2f", outstanding)}",
+                                Money.format(outstandingMinor, clientCurrency),
                                 style = MaterialTheme.typography.titleLarge.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = if (outstanding > 0) SleekAlertRed else SleekOnSageContainer
+                                    color = if (outstandingMinor > 0L) SleekAlertRed else SleekOnSageContainer,
+                                    fontFeatureSettings = "tnum"
                                 )
                             )
                         }
@@ -217,7 +222,7 @@ fun ClientDetailDialog(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
                         text = { Text("Invoices (${clientInvoices.size})", fontWeight = FontWeight.Bold) },
-                        icon = { Icon(Icons.Default.ReceiptLong, contentDescription = "Invoices") },
+                        icon = { Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = "Invoices") },
                         modifier = Modifier.testTag("client_tab_invoices")
                     )
                     Tab(
@@ -296,13 +301,13 @@ fun ClientDetailDialog(
 
                                                 Column(horizontalAlignment = Alignment.End) {
                                                     Text(
-                                                        text = "$${String.format(Locale.US, "%.2f", inv.totalAmount)}",
-                                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                        text = Money.format(inv.totalAmountMinor, inv.currency),
+                                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
                                                         color = SleekForestGreen
                                                     )
                                                     Text(
-                                                        text = "Paid: $${String.format(Locale.US, "%.2f", inv.amountPaid)}",
-                                                        style = MaterialTheme.typography.labelSmall,
+                                                        text = "Paid: ${Money.format(inv.amountPaidMinor, inv.currency)}",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                                         color = SleekMutedText
                                                     )
                                                 }
@@ -362,10 +367,11 @@ fun ClientDetailDialog(
                                                     }
 
                                                     Text(
-                                                        text = "+$${String.format(Locale.US, "%.2f", txn.amount)}",
+                                                        text = Money.formatSigned(txn.amountMinor, txn.currency),
                                                         style = MaterialTheme.typography.titleMedium.copy(
                                                             fontWeight = FontWeight.Bold,
-                                                            color = SleekForestGreen
+                                                            color = SleekForestGreen,
+                                                            fontFeatureSettings = "tnum"
                                                         )
                                                     )
                                                 }

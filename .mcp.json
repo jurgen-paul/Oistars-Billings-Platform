@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "google-pay-wallet-developer": {
+      "type": "http",
+      "url": "https://paydeveloper.googleapis.com/mcp",
+      "oauth": {
+        "clientId": "${GOOGLE_PAY_OAUTH_CLIENT_ID}",
+        "clientSecret": "${GOOGLE_PAY_OAUTH_CLIENT_SECRET}",
+        "scopes": [
+          "https://www.googleapis.com/auth/paydeveloper.merchant",
+          "https://www.googleapis.com/auth/paydeveloper.issuer.readonly"
+        ]
+      }
+    }
+  }
+}

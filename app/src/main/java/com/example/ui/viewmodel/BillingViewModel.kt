@@ -2,30 +2,49 @@ package com.example.ui.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.local.AppDatabase
 import com.example.data.model.*
 import com.example.data.repository.AccountSettings
 import com.example.data.repository.AccountSettingsRepository
 import com.example.data.repository.BillingRepository
+import com.example.data.repository.PaymentRecordResult
 import com.example.data.repository.PayoutRepository
 import com.example.data.repository.PayoutResult
 import com.example.data.repository.StripePayoutRepository
 import com.example.data.repository.ThemeMode
 import com.example.util.BackendAuth
+import com.example.util.BackendHealth
+import com.example.util.BackupExporter
+import com.example.util.BalancesClient
+import com.example.util.BalancesSnapshot
+import com.example.util.BillingIntervals
 import com.example.util.GoogleFormHelper
+import com.example.util.LineCalculationInput
+import com.example.util.Money
 import com.example.util.PayoutStatus
+import com.example.util.PontoAccount
+import com.example.util.PontoClient
+import com.example.util.PontoStatus
+import com.example.util.PontoTransaction
 import com.example.util.StripeCheckoutClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 data class BillingMetrics(
-    val totalRevenue: Double = 0.0,
-    val outstandingAmount: Double = 0.0,
-    val overdueAmount: Double = 0.0,
-    val mrr: Double = 0.0,
+    val totalRevenueByCurrency: Map<String, Long> = emptyMap(),
+    val outstandingByCurrency: Map<String, Long> = emptyMap(),
+    val overdueByCurrency: Map<String, Long> = emptyMap(),
+    val mrrByCurrency: Map<String, Long> = emptyMap(),
+    val displayCurrency: String = "USD",
     val paidCount: Int = 0,
     val pendingCount: Int = 0,
     val overdueCount: Int = 0
@@ -36,39 +55,6 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
     private val repository: BillingRepository
     private val payoutRepository: PayoutRepository = StripePayoutRepository(application)
     private val accountSettingsRepository = AccountSettingsRepository(application)
-
-    init {
-        BackendAuth.current = BackendAuth.key(application).orEmpty()
-        val db = AppDatabase.getDatabase(application)
-        repository = BillingRepository(
-            clientDao = db.clientDao(),
-            productDao = db.productDao(),
-            invoiceDao = db.invoiceDao(),
-            invoiceItemDao = db.invoiceItemDao(),
-            paymentDao = db.paymentDao(),
-            billingRuleDao = db.billingRuleDao()
-        )
-
-        // Seed sample data if database is brand new
-        viewModelScope.launch {
-            repository.seedInitialDataIfEmpty()
-        }
-    }
-
-    val clients: StateFlow<List<Client>> = repository.allClients
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val products: StateFlow<List<ProductService>> = repository.allProducts
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val invoices: StateFlow<List<Invoice>> = repository.allInvoices
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val payments: StateFlow<List<PaymentTransaction>> = repository.allPayments
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val rules: StateFlow<List<AutomatedBillingRule>> = repository.allRules
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -100,11 +86,317 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
     private val _payoutSuccessMessage = MutableStateFlow<String?>(null)
     val payoutSuccessMessage: StateFlow<String?> = _payoutSuccessMessage.asStateFlow()
 
+    private val _balancesSnapshot = MutableStateFlow<BalancesSnapshot?>(null)
+    val balancesSnapshot: StateFlow<BalancesSnapshot?> = _balancesSnapshot.asStateFlow()
+
+    private val _isBalancesLoading = MutableStateFlow(false)
+    val isBalancesLoading: StateFlow<Boolean> = _isBalancesLoading.asStateFlow()
+
+    private val _balancesError = MutableStateFlow<String?>(null)
+    val balancesError: StateFlow<String?> = _balancesError.asStateFlow()
+
+    private val _pontoStatus = MutableStateFlow<PontoStatus?>(null)
+    val pontoStatus: StateFlow<PontoStatus?> = _pontoStatus.asStateFlow()
+
+    private val _pontoAccounts = MutableStateFlow<List<PontoAccount>>(emptyList())
+    val pontoAccounts: StateFlow<List<PontoAccount>> = _pontoAccounts.asStateFlow()
+
+    private val _selectedPontoAccountId = MutableStateFlow<String?>(null)
+    val selectedPontoAccountId: StateFlow<String?> = _selectedPontoAccountId.asStateFlow()
+
+    private val _pontoTransactions = MutableStateFlow<List<PontoTransaction>>(emptyList())
+    val pontoTransactions: StateFlow<List<PontoTransaction>> = _pontoTransactions.asStateFlow()
+
+    private val _pontoNextCursor = MutableStateFlow<String?>(null)
+    val pontoHasMoreTransactions: StateFlow<Boolean> = _pontoNextCursor
+        .map { !it.isNullOrBlank() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    private val _isPontoLoadingAccounts = MutableStateFlow(false)
+    val isPontoLoadingAccounts: StateFlow<Boolean> = _isPontoLoadingAccounts.asStateFlow()
+
+    private val _isPontoLoadingTransactions = MutableStateFlow(false)
+    val isPontoLoadingTransactions: StateFlow<Boolean> = _isPontoLoadingTransactions.asStateFlow()
+
+    private val _isPontoSyncing = MutableStateFlow(false)
+    val isPontoSyncing: StateFlow<Boolean> = _isPontoSyncing.asStateFlow()
+
+    private val _pontoError = MutableStateFlow<String?>(null)
+    val pontoError: StateFlow<String?> = _pontoError.asStateFlow()
+
+    private val _pontoSuccessMessage = MutableStateFlow<String?>(null)
+    val pontoSuccessMessage: StateFlow<String?> = _pontoSuccessMessage.asStateFlow()
+
     private val _hasBackendKey = MutableStateFlow(BackendAuth.key(application).orEmpty().isNotBlank())
     val hasBackendKey: StateFlow<Boolean> = _hasBackendKey.asStateFlow()
 
+    private val _backendUrl = MutableStateFlow(
+        BackendAuth.backendUrl(application).orEmpty().ifBlank { StripeCheckoutClient.currentDisplayUrl() }
+    )
+    val backendUrl: StateFlow<String> = _backendUrl.asStateFlow()
+
+    private val _isBackendConfigured = MutableStateFlow(false)
+    val isBackendConfigured: StateFlow<Boolean> = _isBackendConfigured.asStateFlow()
+
     val accountSettings: StateFlow<AccountSettings> = accountSettingsRepository.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AccountSettings())
+
+    init {
+        BackendAuth.current = BackendAuth.key(application).orEmpty()
+        BackendAuth.currentBackendUrl = BackendAuth.backendUrl(application).orEmpty()
+        _backendUrl.value = StripeCheckoutClient.currentDisplayUrl()
+        _isBackendConfigured.value = StripeCheckoutClient.isConfigured()
+        val db = AppDatabase.getDatabase(application)
+        repository = BillingRepository(
+            database = db,
+            clientDao = db.clientDao(),
+            productDao = db.productDao(),
+            invoiceDao = db.invoiceDao(),
+            invoiceItemDao = db.invoiceItemDao(),
+            paymentDao = db.paymentDao(),
+            billingRuleDao = db.billingRuleDao()
+        )
+
+        // One-time sample data seed guarded by DataStore flag
+        viewModelScope.launch {
+            val currentSettings = accountSettingsRepository.settings.first()
+            if (!currentSettings.hasSeededSampleData) {
+                repository.seedInitialDataIfEmpty()
+                accountSettingsRepository.markSampleDataSeeded()
+            }
+        }
+
+        // Auto-load live balances if configured & key is present
+        if (BalancesClient.isConfigured() && BackendAuth.current.isNotBlank()) {
+            refreshBalances()
+        }
+    }
+
+    val clients: StateFlow<List<Client>> = repository.allClients
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val products: StateFlow<List<ProductService>> = repository.allProducts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val invoices: StateFlow<List<Invoice>> = repository.allInvoices
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val payments: StateFlow<List<PaymentTransaction>> = repository.allPayments
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val rules: StateFlow<List<AutomatedBillingRule>> = repository.allRules
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val isBalancesBackendConfigured: Boolean
+        get() = BalancesClient.isConfigured()
+
+    fun refreshBalances() {
+        viewModelScope.launch {
+            _isBalancesLoading.value = true
+            _balancesError.value = null
+            BalancesClient.fetchBalances()
+                .onSuccess { snapshot ->
+                    _balancesSnapshot.value = snapshot
+                }
+                .onFailure { err ->
+                    if (err.message == StripePayoutRepository.INVALID_API_KEY_MESSAGE) {
+                        payoutRepository.clearCachedBackendKey()
+                        _hasBackendKey.value = false
+                    }
+                    _balancesError.value = err.message ?: "Unable to fetch live balances."
+                }
+            _isBalancesLoading.value = false
+        }
+    }
+
+    fun clearPontoFeedback() {
+        _pontoError.value = null
+        _pontoSuccessMessage.value = null
+    }
+
+    private fun handlePontoFailure(err: Throwable, fallback: String) {
+        if (err.message == StripePayoutRepository.INVALID_API_KEY_MESSAGE) {
+            payoutRepository.clearCachedBackendKey()
+            _hasBackendKey.value = false
+        }
+        _pontoError.value = err.message ?: fallback
+    }
+
+    fun loadPontoData() {
+        viewModelScope.launch {
+            _isPontoLoadingAccounts.value = true
+            _pontoError.value = null
+            val statusResult = PontoClient.fetchStatus()
+            statusResult
+                .onSuccess { status ->
+                    _pontoStatus.value = status
+                    if (!status.configured) {
+                        _pontoAccounts.value = emptyList()
+                        _pontoTransactions.value = emptyList()
+                        _pontoNextCursor.value = null
+                        _isPontoLoadingAccounts.value = false
+                        return@launch
+                    }
+                    if (!status.ok && !status.error.isNullOrBlank()) {
+                        _pontoError.value = status.error
+                        _isPontoLoadingAccounts.value = false
+                        return@launch
+                    }
+                }
+                .onFailure { err ->
+                    handlePontoFailure(err, "Unable to check Ponto connection status.")
+                    _isPontoLoadingAccounts.value = false
+                    return@launch
+                }
+
+            PontoClient.fetchAccounts()
+                .onSuccess { list ->
+                    _pontoAccounts.value = list
+                    val targetId = _selectedPontoAccountId.value
+                        ?.takeIf { id -> list.any { it.id == id } }
+                        ?: list.firstOrNull()?.id
+                    _selectedPontoAccountId.value = targetId
+                    if (targetId != null) {
+                        loadPontoTransactions(targetId, reset = true)
+                    } else {
+                        _pontoTransactions.value = emptyList()
+                        _pontoNextCursor.value = null
+                    }
+                }
+                .onFailure { err ->
+                    handlePontoFailure(err, "Unable to load Ponto accounts.")
+                }
+            _isPontoLoadingAccounts.value = false
+        }
+    }
+
+    fun selectPontoAccount(accountId: String) {
+        if (_selectedPontoAccountId.value == accountId && _pontoTransactions.value.isNotEmpty()) return
+        _selectedPontoAccountId.value = accountId
+        _pontoError.value = null
+        loadPontoTransactions(accountId, reset = true)
+    }
+
+    fun loadMorePontoTransactions() {
+        val accountId = _selectedPontoAccountId.value ?: return
+        val cursor = _pontoNextCursor.value ?: return
+        if (_isPontoLoadingTransactions.value) return
+        loadPontoTransactions(accountId, reset = false, cursor = cursor)
+    }
+
+    private fun loadPontoTransactions(accountId: String, reset: Boolean, cursor: String? = null) {
+        viewModelScope.launch {
+            _isPontoLoadingTransactions.value = true
+            if (reset) {
+                _pontoTransactions.value = emptyList()
+                _pontoNextCursor.value = null
+            }
+            PontoClient.fetchTransactions(accountId = accountId, limit = 50, after = cursor)
+                .onSuccess { page ->
+                    if (_selectedPontoAccountId.value == accountId) {
+                        _pontoTransactions.value = if (reset) {
+                            page.transactions
+                        } else {
+                            (_pontoTransactions.value + page.transactions).distinctBy { it.id }
+                        }
+                        _pontoNextCursor.value = page.nextCursor
+                    }
+                }
+                .onFailure { err ->
+                    handlePontoFailure(err, "Unable to load Ponto transactions.")
+                }
+            _isPontoLoadingTransactions.value = false
+        }
+    }
+
+    fun syncSelectedPontoAccount() {
+        val accountId = _selectedPontoAccountId.value ?: return
+        viewModelScope.launch {
+            _isPontoSyncing.value = true
+            _pontoError.value = null
+            _pontoSuccessMessage.value = null
+            PontoClient.triggerSync(accountId, PontoClient.SUBTYPE_TRANSACTIONS)
+                .onSuccess { initialSync ->
+                    var currentSync = initialSync
+                    var attempts = 0
+                    while (currentSync.status.equals("pending", ignoreCase = true) && attempts < 4 && currentSync.id.isNotBlank()) {
+                        delay(1500)
+                        attempts++
+                        PontoClient.fetchSyncStatus(currentSync.id).onSuccess { updated ->
+                            currentSync = updated
+                        }
+                    }
+                    when {
+                        currentSync.status.equals("error", ignoreCase = true) -> {
+                            val detail = currentSync.errors.firstOrNull()?.detail
+                                ?: "Bank synchronization reported an error."
+                            _pontoError.value = detail
+                        }
+                        currentSync.status.equals("success", ignoreCase = true) -> {
+                            _pontoSuccessMessage.value = "Bank account synced from Ponto."
+                            loadPontoData()
+                            refreshBalances()
+                        }
+                        else -> {
+                            _pontoSuccessMessage.value = "Sync started with Ponto (${currentSync.status}). Pull refresh shortly for updates."
+                            loadPontoTransactions(accountId, reset = true)
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    handlePontoFailure(err, "Unable to start Ponto bank sync.")
+                }
+            _isPontoSyncing.value = false
+        }
+    }
+
+    fun reconcilePontoTransaction(transaction: PontoTransaction, invoice: Invoice) {
+        viewModelScope.launch {
+            if (transaction.amountMinor <= 0L) {
+                _pontoError.value = "Only incoming transactions can be matched to invoices."
+                return@launch
+            }
+            val ref = PontoClient.paymentReferenceFor(transaction)
+            val details = buildString {
+                append("Matched via Ponto Connect")
+                transaction.counterpartName?.let { append(" • $it") }
+                if (transaction.counterpartIbanLast4.isNotBlank()) {
+                    append(" (•••• ${transaction.counterpartIbanLast4})")
+                }
+            }
+            val payment = PaymentTransaction(
+                transactionRef = ref,
+                invoiceId = invoice.id,
+                invoiceNumber = invoice.invoiceNumber,
+                clientName = invoice.clientName,
+                currency = Money.normalizeCurrency(transaction.currency),
+                amountMinor = transaction.amountMinor,
+                paymentMethod = "Bank Transfer (Ponto)",
+                status = "Succeeded",
+                timestamp = System.currentTimeMillis(),
+                gatewayLog = details
+            )
+            when (val result = repository.recordPayment(payment)) {
+                is PaymentRecordResult.Recorded -> {
+                    val msg = "Matched ${Money.format(transaction.amountMinor, transaction.currency)} to ${invoice.invoiceNumber}!"
+                    _pontoSuccessMessage.value = msg
+                    _toastMessage.value = msg
+                }
+                PaymentRecordResult.DuplicateIgnored -> {
+                    _pontoSuccessMessage.value = "This Ponto transaction is already matched."
+                }
+                is PaymentRecordResult.ExceedsBalance -> {
+                    _pontoError.value = "Transaction exceeds remaining balance (${Money.format(result.remainingMinor, invoice.currency)})."
+                }
+                PaymentRecordResult.InvalidAmount -> {
+                    _pontoError.value = "Transaction amount is invalid."
+                }
+                PaymentRecordResult.InvoiceNotFound -> {
+                    _pontoError.value = "Invoice could not be found."
+                }
+            }
+        }
+    }
 
     fun saveAccountProfile(
         companyName: String,
@@ -166,6 +458,7 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
     fun formatIbanDisplay(raw: String): String = payoutRepository.formatIbanDisplay(raw)
     fun isValidIban(raw: String): Boolean = payoutRepository.isValidIban(raw)
     fun defaultCurrencyForIban(raw: String): String = payoutRepository.defaultCurrencyForIban(raw)
+    fun allowedCurrenciesForIban(raw: String): List<String> = payoutRepository.allowedCurrenciesForIban(raw)
 
     fun clearPayoutSuccess() {
         _payoutSuccessMessage.value = null
@@ -180,6 +473,7 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         _selectedClientForDetail.value = client
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val selectedInvoiceItems: StateFlow<List<InvoiceItem>> = _selectedInvoice
         .flatMapLatest { inv ->
             if (inv != null) repository.getInvoiceItems(inv.id)
@@ -194,9 +488,9 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
     ) { list, query, filter ->
         list.filter { invoice ->
             val matchesSearch = query.isBlank() ||
-                    invoice.invoiceNumber.contains(query, ignoreCase = true) ||
-                    invoice.clientName.contains(query, ignoreCase = true) ||
-                    invoice.clientEmail.contains(query, ignoreCase = true)
+                invoice.invoiceNumber.contains(query, ignoreCase = true) ||
+                invoice.clientName.contains(query, ignoreCase = true) ||
+                invoice.clientEmail.contains(query, ignoreCase = true)
 
             val matchesFilter = when (filter) {
                 "All" -> true
@@ -212,52 +506,53 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val metrics: StateFlow<BillingMetrics> = combine(invoices, rules) { invList, ruleList ->
-        var totalRev = 0.0
-        var outstanding = 0.0
-        var overdue = 0.0
+    val metrics: StateFlow<BillingMetrics> = combine(invoices, rules, accountSettings) { invList, ruleList, settings ->
+        val totalRev = linkedMapOf<String, Long>()
+        val outstanding = linkedMapOf<String, Long>()
+        val overdue = linkedMapOf<String, Long>()
         var paidCount = 0
         var pendingCount = 0
         var overdueCount = 0
 
         for (inv in invList) {
+            val code = Money.normalizeCurrency(inv.currency)
+            val remaining = (inv.totalAmountMinor - inv.amountPaidMinor).coerceAtLeast(0L)
             when (inv.status) {
                 "Paid" -> {
-                    totalRev += inv.totalAmount
+                    totalRev[code] = (totalRev[code] ?: 0L) + inv.totalAmountMinor
                     paidCount++
                 }
                 "Sent", "Processing", "Draft" -> {
-                    outstanding += (inv.totalAmount - inv.amountPaid)
+                    if (remaining > 0L) {
+                        outstanding[code] = (outstanding[code] ?: 0L) + remaining
+                    }
                     pendingCount++
                 }
                 "Overdue" -> {
-                    overdue += (inv.totalAmount - inv.amountPaid)
-                    outstanding += (inv.totalAmount - inv.amountPaid)
+                    if (remaining > 0L) {
+                        overdue[code] = (overdue[code] ?: 0L) + remaining
+                        outstanding[code] = (outstanding[code] ?: 0L) + remaining
+                    }
                     overdueCount++
                 }
             }
         }
 
-        var mrrVal = 0.0
+        val mrr = linkedMapOf<String, Long>()
         for (rule in ruleList) {
             if (rule.isActive) {
-                val monthlyEq = when (rule.frequency) {
-                    "Weekly" -> rule.amount * 4.33
-                    "Bi-weekly" -> rule.amount * 2.16
-                    "Monthly" -> rule.amount
-                    "Quarterly" -> rule.amount / 3.0
-                    "Annual" -> rule.amount / 12.0
-                    else -> rule.amount
-                }
-                mrrVal += monthlyEq
+                val code = Money.normalizeCurrency(rule.currency)
+                val monthlyEq = BillingIntervals.monthlyEquivalentMinor(rule.amountMinor, rule.frequency)
+                mrr[code] = (mrr[code] ?: 0L) + monthlyEq
             }
         }
 
         BillingMetrics(
-            totalRevenue = totalRev,
-            outstandingAmount = outstanding,
-            overdueAmount = overdue,
-            mrr = mrrVal,
+            totalRevenueByCurrency = totalRev,
+            outstandingByCurrency = outstanding,
+            overdueByCurrency = overdue,
+            mrrByCurrency = mrr,
+            displayCurrency = Money.normalizeCurrency(settings.defaultCurrency),
             paidCount = paidCount,
             pendingCount = pendingCount,
             overdueCount = overdueCount
@@ -282,6 +577,46 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         if (_payoutError.value == StripePayoutRepository.INVALID_API_KEY_MESSAGE) {
             _payoutError.value = null
         }
+        if (_balancesError.value == StripePayoutRepository.INVALID_API_KEY_MESSAGE) {
+            _balancesError.value = null
+        }
+        if (BalancesClient.isConfigured() && _hasBackendKey.value) {
+            refreshBalances()
+        }
+    }
+
+    fun saveBackendConfig(url: String, apiKey: String) {
+        val cleanedUrl = url.trim().trimEnd('/')
+        BackendAuth.saveBackendUrl(getApplication(), cleanedUrl)
+        BackendAuth.currentBackendUrl = cleanedUrl
+        _backendUrl.value = StripeCheckoutClient.currentDisplayUrl()
+        _isBackendConfigured.value = StripeCheckoutClient.isConfigured()
+
+        val trimmedKey = apiKey.trim()
+        if (trimmedKey.length >= StripePayoutRepository.MIN_ADMIN_KEY_LENGTH) {
+            payoutRepository.saveBackendKey(trimmedKey)
+            _hasBackendKey.value = payoutRepository.hasBackendKey()
+        }
+        if (_payoutError.value == StripePayoutRepository.INVALID_API_KEY_MESSAGE) {
+            _payoutError.value = null
+        }
+        if (_balancesError.value == StripePayoutRepository.INVALID_API_KEY_MESSAGE) {
+            _balancesError.value = null
+        }
+        _toastMessage.value = if (_isBackendConfigured.value) {
+            "Checkout backend URL saved."
+        } else {
+            "Backend URL cleared or invalid."
+        }
+        if (_isBackendConfigured.value && _hasBackendKey.value) {
+            refreshBalances()
+        }
+    }
+
+    fun testBackendUrl(url: String, onResult: (Result<BackendHealth>) -> Unit) {
+        viewModelScope.launch {
+            onResult(StripeCheckoutClient.checkHealth(url))
+        }
     }
 
     fun clearToast() {
@@ -305,96 +640,91 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
     fun createInvoice(
         client: Client,
         dueDateDays: Int,
-        items: List<Pair<ProductService, Double>>, // Product and quantity
+        lineInputs: List<LineCalculationInput>,
+        discountAmountMinor: Long = 0L,
         isRecurring: Boolean,
         recurringInterval: String,
         notes: String
     ) {
         viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            val invNumber = "INV-2026-${(100..999).random()}"
-
-            var subtotal = 0.0
-            var totalTax = 0.0
-
-            val lineItems = items.map { (prod, qty) ->
-                val lineTotalBeforeTax = prod.unitPrice * qty
-                val tax = lineTotalBeforeTax * (prod.defaultTaxRate / 100.0)
-                subtotal += lineTotalBeforeTax
-                totalTax += tax
-
-                InvoiceItem(
-                    invoiceId = 0,
-                    itemTitle = prod.title,
-                    quantity = qty,
-                    unitPrice = prod.unitPrice,
-                    taxRate = prod.defaultTaxRate,
-                    totalPrice = lineTotalBeforeTax + tax
+            try {
+                val created = repository.createInvoiceForClient(
+                    client = client,
+                    dueDateDays = dueDateDays,
+                    lineInputs = lineInputs,
+                    discountAmountMinor = discountAmountMinor,
+                    isRecurring = isRecurring,
+                    recurringInterval = recurringInterval,
+                    notes = notes
                 )
+                _toastMessage.value = "Invoice ${created.invoiceNumber} created for ${created.clientName}!"
+            } catch (e: Exception) {
+                _toastMessage.value = "Failed to create invoice: ${e.localizedMessage}"
             }
-
-            val grandTotal = subtotal + totalTax
-
-            val invoice = Invoice(
-                invoiceNumber = invNumber,
-                clientId = client.id,
-                clientName = client.companyName.ifBlank { client.name },
-                clientEmail = client.email,
-                issueDate = now,
-                dueDate = now + (dueDateDays * 24 * 60 * 60 * 1000L),
-                status = "Sent",
-                subtotal = subtotal,
-                taxAmount = totalTax,
-                totalAmount = grandTotal,
-                amountPaid = 0.0,
-                isRecurring = isRecurring,
-                recurringInterval = recurringInterval,
-                notes = notes
-            )
-
-            repository.createInvoiceWithItems(invoice, lineItems)
-            _toastMessage.value = "Invoice $invNumber created for ${client.name}!"
         }
     }
 
-    fun recordManualPayment(invoice: Invoice, amount: Double, method: String) {
+    fun recordManualPayment(invoice: Invoice, amountMinor: Long, method: String) {
         viewModelScope.launch {
             val payment = PaymentTransaction(
-                transactionRef = "TXN-${UUID.randomUUID().toString().take(8).uppercase()}",
+                transactionRef = "TXN-${UUID.randomUUID().toString().replace("-", "").take(10).uppercase()}",
                 invoiceId = invoice.id,
                 invoiceNumber = invoice.invoiceNumber,
                 clientName = invoice.clientName,
-                amount = amount,
+                currency = invoice.currency,
+                amountMinor = amountMinor,
                 paymentMethod = method,
                 status = "Succeeded",
                 timestamp = System.currentTimeMillis(),
                 gatewayLog = "Payment recorded manually via Oistars Billing Console"
             )
-            repository.recordPayment(payment)
-            _toastMessage.value = "Payment of $${String.format("%.2f", amount)} recorded for ${invoice.invoiceNumber}!"
+            when (val result = repository.recordPayment(payment)) {
+                is PaymentRecordResult.Recorded -> {
+                    _toastMessage.value = "Payment of ${Money.format(amountMinor, invoice.currency)} recorded for ${invoice.invoiceNumber}!"
+                }
+                is PaymentRecordResult.ExceedsBalance -> {
+                    _toastMessage.value = "Amount exceeds remaining balance (${Money.format(result.remainingMinor, invoice.currency)})."
+                }
+                PaymentRecordResult.DuplicateIgnored -> {
+                    _toastMessage.value = "Duplicate payment reference ignored."
+                }
+                PaymentRecordResult.InvalidAmount -> {
+                    _toastMessage.value = "Enter a valid positive payment amount."
+                }
+                PaymentRecordResult.InvoiceNotFound -> {
+                    _toastMessage.value = "Invoice not found."
+                }
+            }
         }
     }
 
     fun openStripeCheckout(context: Context, invoice: Invoice) {
         viewModelScope.launch {
-            val currency = clients.value.find { it.id == invoice.clientId }?.currency ?: "USD"
+            val currency = Money.normalizeCurrency(invoice.currency)
             StripeCheckoutClient.launchCheckout(context, invoice, currency)
                 .onSuccess { result ->
                     if (result.paid) {
-                        repository.recordPayment(
+                        val sessionRef = result.sessionId?.takeIf { it.isNotBlank() }
+                            ?: "STRIPE-${invoice.invoiceNumber}"
+                        val remaining = (invoice.totalAmountMinor - invoice.amountPaidMinor).coerceAtLeast(0L)
+                        val recordResult = repository.recordPayment(
                             PaymentTransaction(
-                                transactionRef = result.sessionId.orEmpty(),
+                                transactionRef = sessionRef,
                                 invoiceId = invoice.id,
                                 invoiceNumber = invoice.invoiceNumber,
                                 clientName = invoice.clientName,
-                                amount = invoice.totalAmount - invoice.amountPaid,
+                                currency = currency,
+                                amountMinor = remaining,
                                 paymentMethod = "Stripe Checkout",
                                 status = "Succeeded",
                                 gatewayLog = "Confirmed by signed Stripe webhook"
                             )
                         )
                         _selectedInvoice.value = null
-                        _toastMessage.value = "${invoice.invoiceNumber} is paid."
+                        _toastMessage.value = when (recordResult) {
+                            PaymentRecordResult.DuplicateIgnored -> "${invoice.invoiceNumber} was already recorded as paid."
+                            else -> "${invoice.invoiceNumber} is paid."
+                        }
                     }
                 }
                 .onFailure {
@@ -404,6 +734,115 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                     }
                     _toastMessage.value = it.message ?: "Unable to launch Stripe Checkout."
                 }
+        }
+    }
+
+    fun createPaymentLinkForQr(invoice: Invoice, onReady: (String) -> Unit) {
+        viewModelScope.launch {
+            val currency = Money.normalizeCurrency(invoice.currency)
+            StripeCheckoutClient.createPaymentLink(invoice, currency)
+                .onSuccess { link ->
+                    if (link.paid) {
+                        val sessionRef = link.sessionId?.takeIf { it.isNotBlank() }
+                            ?: "STRIPE-${invoice.invoiceNumber}"
+                        val remaining = (invoice.totalAmountMinor - invoice.amountPaidMinor).coerceAtLeast(0L)
+                        repository.recordPayment(
+                            PaymentTransaction(
+                                transactionRef = sessionRef,
+                                invoiceId = invoice.id,
+                                invoiceNumber = invoice.invoiceNumber,
+                                clientName = invoice.clientName,
+                                currency = currency,
+                                amountMinor = remaining,
+                                paymentMethod = "Stripe Checkout",
+                                status = "Succeeded",
+                                gatewayLog = "Confirmed by signed Stripe webhook"
+                            )
+                        )
+                        _selectedInvoice.value = null
+                        _toastMessage.value = "${invoice.invoiceNumber} is already paid."
+                    } else {
+                        val url = link.url
+                        if (url.isNullOrBlank()) {
+                            _toastMessage.value = "Unable to generate payment link."
+                        } else {
+                            onReady(url)
+                        }
+                    }
+                }
+                .onFailure {
+                    if (it.message == StripePayoutRepository.INVALID_API_KEY_MESSAGE) {
+                        payoutRepository.clearCachedBackendKey()
+                        _hasBackendKey.value = false
+                    }
+                    _toastMessage.value = it.message ?: "Unable to create payment link."
+                }
+        }
+    }
+
+    fun exportJsonBackupToUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val snapshot = repository.exportBackupSnapshot()
+                val json = BackupExporter.exportJson(snapshot)
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(json.toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    } ?: error("Unable to open destination file for writing.")
+                }
+                snapshot
+            }.onSuccess { snapshot ->
+                _toastMessage.value =
+                    "JSON backup saved (${snapshot.invoices.size} invoices, ${snapshot.clients.size} clients)."
+            }.onFailure { err ->
+                _toastMessage.value = "Backup export failed: ${err.localizedMessage ?: "unknown error"}"
+            }
+        }
+    }
+
+    fun exportInvoicesCsvToUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val list = invoices.value
+                val csv = BackupExporter.exportInvoicesCsv(list)
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(csv.toByteArray(Charsets.UTF_8))
+                        stream.flush()
+                    } ?: error("Unable to open CSV file for writing.")
+                }
+                list.size
+            }.onSuccess { count ->
+                _toastMessage.value = "CSV ledger exported ($count invoices)."
+            }.onFailure { err ->
+                _toastMessage.value = "CSV export failed: ${err.localizedMessage ?: "unknown error"}"
+            }
+        }
+    }
+
+    fun restoreJsonBackupFromUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val raw = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                        it.readText()
+                    } ?: error("Unable to open selected backup file.")
+                }
+                val snapshot = BackupExporter.parseAndValidateJson(raw).getOrThrow()
+                repository.restoreBackupSnapshot(snapshot)
+            }.onSuccess { summary ->
+                val addedTotal = summary.clientsAdded + summary.productsAdded +
+                    summary.invoicesAdded + summary.paymentsAdded + summary.rulesAdded
+                _toastMessage.value = if (addedTotal == 0 && summary.skippedDuplicates > 0) {
+                    "Backup verified — all ${summary.skippedDuplicates} records already exist."
+                } else {
+                    "Restored ${summary.invoicesAdded} invoices, ${summary.clientsAdded} clients, " +
+                        "${summary.paymentsAdded} payments (${summary.skippedDuplicates} skipped)."
+                }
+            }.onFailure { err ->
+                _toastMessage.value = "Restore failed: ${err.message ?: "invalid backup file"}"
+            }
         }
     }
 
@@ -423,10 +862,12 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun startPayoutOnboarding(context: Context, country: String, email: String?) {
+        val safeEmail = email?.trim()?.takeIf { it.isNotEmpty() }
+            ?: accountSettings.value.ownerEmail.trim().ifBlank { StripePayoutRepository.DEFAULT_OWNER_EMAIL }
         viewModelScope.launch {
             _isPayoutLoading.value = true
             _payoutError.value = null
-            when (val result = payoutRepository.createOnboardingLink(country, email)) {
+            when (val result = payoutRepository.createOnboardingLink(country, safeEmail)) {
                 is PayoutResult.Success -> {
                     when (val openResult = payoutRepository.openStripeHostedUrl(context, result.data)) {
                         is PayoutResult.Success -> Unit
@@ -475,8 +916,11 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         accountHolderName: String,
         currency: String,
         accountHolderType: String,
+        ownerEmail: String? = null,
         onSuccess: () -> Unit
     ) {
+        val safeEmail = ownerEmail?.trim()?.takeIf { it.isNotEmpty() }
+            ?: accountSettings.value.ownerEmail.trim().ifBlank { StripePayoutRepository.DEFAULT_OWNER_EMAIL }
         viewModelScope.launch {
             _isPayoutLoading.value = true
             _payoutError.value = null
@@ -485,7 +929,8 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                 iban = iban,
                 accountHolderName = accountHolderName,
                 currency = currency,
-                accountHolderType = accountHolderType
+                accountHolderType = accountHolderType,
+                ownerEmail = safeEmail
             )) {
                 is PayoutResult.Success -> {
                     val destination = result.data
@@ -502,7 +947,11 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                     refreshPayoutStatus()
                 }
                 is PayoutResult.Failure -> {
-                    if (result.isAuthError) _hasBackendKey.value = false
+                    if (result.isAuthError) {
+                        _hasBackendKey.value = false
+                    } else if (payoutRepository.hasBackendKey()) {
+                        refreshPayoutStatus()
+                    }
                     _payoutError.value = result.message
                     _toastMessage.value = result.message
                 }
@@ -517,8 +966,11 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         accountHolderName: String,
         currency: String,
         accountHolderType: String,
+        ownerEmail: String? = null,
         onSuccess: () -> Unit
     ) {
+        val safeEmail = ownerEmail?.trim()?.takeIf { it.isNotEmpty() }
+            ?: accountSettings.value.ownerEmail.trim().ifBlank { StripePayoutRepository.DEFAULT_OWNER_EMAIL }
         viewModelScope.launch {
             _isPayoutLoading.value = true
             _payoutError.value = null
@@ -528,7 +980,8 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                 iban = iban,
                 accountHolderName = accountHolderName,
                 currency = currency,
-                accountHolderType = accountHolderType
+                accountHolderType = accountHolderType,
+                ownerEmail = safeEmail
             )) {
                 is PayoutResult.Success -> {
                     val destination = result.data
@@ -544,8 +997,12 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                         _payoutStatus.value = updatedStatus.copy(destination = destination)
                     }
                     refreshPayoutStatus()
+                    if (BalancesClient.isConfigured()) refreshBalances()
                 }
                 is PayoutResult.Failure -> {
+                    if (!result.isAuthError && payoutRepository.hasBackendKey()) {
+                        refreshPayoutStatus()
+                    }
                     _payoutError.value = result.message
                     _toastMessage.value = result.message
                 }
@@ -554,7 +1011,12 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /**
+     * Debug-only helper to simulate a Stripe webhook payment during local development.
+     * No-op in release builds and hidden from release UI.
+     */
     fun simulateIncomingWebhookPayment() {
+        if (!BuildConfig.DEBUG) return
         viewModelScope.launch {
             val pendingList = invoices.value.filter { it.status == "Sent" || it.status == "Overdue" }
             if (pendingList.isEmpty()) {
@@ -562,32 +1024,35 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             val targetInvoice = pendingList.random()
-            val remaining = targetInvoice.totalAmount - targetInvoice.amountPaid
+            val remaining = (targetInvoice.totalAmountMinor - targetInvoice.amountPaidMinor).coerceAtLeast(0L)
+            if (remaining <= 0L) return@launch
 
             val payment = PaymentTransaction(
-                transactionRef = "STRIPE-HOOK-${(100000..999999).random()}",
+                transactionRef = "STRIPE-HOOK-${UUID.randomUUID().toString().replace("-", "").take(8).uppercase()}",
                 invoiceId = targetInvoice.id,
                 invoiceNumber = targetInvoice.invoiceNumber,
                 clientName = targetInvoice.clientName,
-                amount = remaining,
-                paymentMethod = "Stripe Live Webhook",
+                currency = targetInvoice.currency,
+                amountMinor = remaining,
+                paymentMethod = "Stripe Test Webhook",
                 status = "Succeeded",
                 timestamp = System.currentTimeMillis(),
-                gatewayLog = "Live event: invoice.payment_succeeded payload parsed & verified"
+                gatewayLog = "Simulated debug event: invoice.payment_succeeded"
             )
             repository.recordPayment(payment)
-            _toastMessage.value = "Webhook event received! Invoice ${targetInvoice.invoiceNumber} paid in full ($${String.format("%.2f", remaining)})."
+            _toastMessage.value = "Webhook simulated! ${targetInvoice.invoiceNumber} paid in full (${Money.format(remaining, targetInvoice.currency)})."
         }
     }
 
     fun addClient(name: String, company: String, email: String, phone: String, address: String) {
         viewModelScope.launch {
             val newClient = Client(
-                name = name,
-                companyName = company,
-                email = email,
-                phone = phone,
-                address = address
+                name = name.trim(),
+                companyName = company.trim(),
+                email = email.trim(),
+                phone = phone.trim(),
+                address = address.trim(),
+                currency = accountSettings.value.defaultCurrency
             )
             repository.addClient(newClient)
             _toastMessage.value = "Client '$name' added successfully!"
@@ -614,30 +1079,47 @@ class BillingViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun addProduct(title: String, description: String, unitPrice: Double, unitType: String, taxRate: Double) {
+    fun addProduct(
+        title: String,
+        description: String,
+        unitPriceMinor: Long,
+        currency: String,
+        unitType: String,
+        taxRateBps: Int
+    ) {
         viewModelScope.launch {
             val product = ProductService(
-                title = title,
-                description = description,
-                unitPrice = unitPrice,
+                title = title.trim(),
+                description = description.trim(),
+                unitPriceMinor = unitPriceMinor,
+                currency = Money.normalizeCurrency(currency),
                 unitType = unitType,
-                defaultTaxRate = taxRate
+                defaultTaxRateBps = taxRateBps
             )
             repository.addProduct(product)
             _toastMessage.value = "Product '$title' added to catalog!"
         }
     }
 
-    fun addAutomatedRule(client: Client, serviceTitle: String, amount: Double, frequency: String, autoCharge: Boolean) {
+    fun addAutomatedRule(
+        client: Client,
+        serviceTitle: String,
+        amountMinor: Long,
+        taxRateBps: Int,
+        frequency: String,
+        autoCharge: Boolean
+    ) {
         viewModelScope.launch {
             val rule = AutomatedBillingRule(
-                ruleName = "${client.companyName} $frequency Billing",
+                ruleName = "${client.companyName.ifBlank { client.name }} $frequency Billing",
                 clientId = client.id,
                 clientName = client.companyName.ifBlank { client.name },
-                serviceTitle = serviceTitle,
-                amount = amount,
+                serviceTitle = serviceTitle.trim(),
+                currency = Money.normalizeCurrency(client.currency),
+                amountMinor = amountMinor,
+                taxRateBps = taxRateBps,
                 frequency = frequency,
-                nextRunDate = System.currentTimeMillis() + (30 * 24 * 60 * 60 * 1000L),
+                nextRunDate = System.currentTimeMillis() + BillingIntervals.intervalMillis(frequency),
                 isActive = true,
                 autoCharge = autoCharge
             )

@@ -20,8 +20,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.data.model.PaymentTransaction
 import com.example.ui.theme.OistarsGreenSuccess
+import com.example.util.Money
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -75,14 +77,18 @@ fun PaymentsFeedScreen(
                     )
                 }
 
-                Button(
-                    onClick = onSimulateWebhook,
-                    modifier = Modifier.testTag("simulate_webhook_feed_button"),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(imageVector = Icons.Default.Sync, contentDescription = "Webhook")
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Webhook")
+                if (BuildConfig.DEBUG) {
+                    Button(
+                        onClick = onSimulateWebhook,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("simulate_webhook_feed_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(imageVector = Icons.Default.Sync, contentDescription = "Webhook")
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Webhook")
+                    }
                 }
             }
         }
@@ -151,10 +157,11 @@ fun PaymentsFeedScreen(
                                 }
 
                                 Text(
-                                    text = "+$${String.format("%.2f", pay.amount)}",
+                                    text = Money.formatSigned(pay.amountMinor, pay.currency),
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 17.sp
+                                        fontSize = 17.sp,
+                                        fontFeatureSettings = "tnum"
                                     ),
                                     color = OistarsGreenSuccess
                                 )

@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -22,13 +23,17 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.model.Invoice
 import com.example.data.model.PaymentTransaction
 import com.example.ui.components.InvoiceItemRow
+import com.example.ui.components.LiveBalancesCard
 import com.example.ui.components.MetricCard
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.BillingMetrics
+import com.example.util.BalancesSnapshot
+import com.example.util.Money
 import com.example.util.PayoutStatus
 import java.text.SimpleDateFormat
 import java.util.*
@@ -47,9 +52,18 @@ fun DashboardScreen(
     onViewAllInvoices: () -> Unit,
     payoutStatus: PayoutStatus? = null,
     onOpenPayoutSetup: () -> Unit = {},
+    balancesSnapshot: BalancesSnapshot? = null,
+    isBalancesLoading: Boolean = false,
+    balancesError: String? = null,
+    isBalancesBackendConfigured: Boolean = false,
+    hasBackendKey: Boolean = false,
+    onRefreshBalances: () -> Unit = {},
+    onConfigureBackendKey: () -> Unit = {},
+    onOpenPontoBanking: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val dateFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    val showDebugWebhook = BuildConfig.DEBUG
 
     LazyColumn(
         modifier = modifier
@@ -97,7 +111,7 @@ fun DashboardScreen(
                         verticalArrangement = Arrangement.Center
                     ) {
                         Surface(
-                            color = Color(0xFF2563EB),
+                            color = MaterialTheme.colorScheme.primary,
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
@@ -107,7 +121,7 @@ fun DashboardScreen(
                                     letterSpacing = 1.sp,
                                     fontSize = 10.sp
                                 ),
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
@@ -133,7 +147,21 @@ fun DashboardScreen(
             }
         }
 
-        // Metrics Grid (2x2)
+        // Live Stripe & ING (Ponto) Balances Card
+        item {
+            LiveBalancesCard(
+                snapshot = balancesSnapshot,
+                isLoading = isBalancesLoading,
+                errorMessage = balancesError,
+                isBackendConfigured = isBalancesBackendConfigured,
+                hasBackendKey = hasBackendKey,
+                onRefresh = onRefreshBalances,
+                onConfigureKey = onConfigureBackendKey,
+                onOpenPontoBanking = onOpenPontoBanking
+            )
+        }
+
+        // Metrics Grid (2x2) — exact minor-unit sums grouped by currency
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
@@ -142,9 +170,9 @@ fun DashboardScreen(
                 ) {
                     MetricCard(
                         title = "Total Revenue",
-                        value = "$${String.format("%.2f", metrics.totalRevenue)}",
+                        value = formatMetricTotals(metrics.totalRevenueByCurrency, metrics.displayCurrency),
                         subtitle = "${metrics.paidCount} paid invoices",
-                        icon = Icons.Default.TrendingUp,
+                        icon = Icons.AutoMirrored.Filled.TrendingUp,
                         iconTint = OistarsGreenSuccess,
                         iconBgColor = OistarsGreenSuccess.copy(alpha = 0.15f),
                         modifier = Modifier.weight(1f)
@@ -152,7 +180,7 @@ fun DashboardScreen(
 
                     MetricCard(
                         title = "Outstanding",
-                        value = "$${String.format("%.2f", metrics.outstandingAmount)}",
+                        value = formatMetricTotals(metrics.outstandingByCurrency, metrics.displayCurrency),
                         subtitle = "${metrics.pendingCount} pending payment",
                         icon = Icons.Default.HourglassTop,
                         iconTint = OistarsBluePrimary,
@@ -167,7 +195,7 @@ fun DashboardScreen(
                 ) {
                     MetricCard(
                         title = "Overdue Amount",
-                        value = "$${String.format("%.2f", metrics.overdueAmount)}",
+                        value = formatMetricTotals(metrics.overdueByCurrency, metrics.displayCurrency),
                         subtitle = "${metrics.overdueCount} overdue notices",
                         icon = Icons.Default.Warning,
                         iconTint = OistarsRedOverdue,
@@ -177,7 +205,7 @@ fun DashboardScreen(
 
                     MetricCard(
                         title = "Monthly MRR",
-                        value = "$${String.format("%.2f", metrics.mrr)}",
+                        value = formatMetricTotals(metrics.mrrByCurrency, metrics.displayCurrency),
                         subtitle = "Active auto-retainers",
                         icon = Icons.Default.Autorenew,
                         iconTint = OistarsAmberTertiary,
@@ -211,7 +239,7 @@ fun DashboardScreen(
                             onClick = onOpenCreateInvoice,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("quick_new_invoice_button"),
                             shape = RoundedCornerShape(12.dp)
                         ) {
@@ -226,12 +254,16 @@ fun DashboardScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("quick_auto_billing_button"),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             if (isGenerating) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = MaterialTheme.colorScheme.onSecondary,
+                                    strokeWidth = 2.dp
+                                )
                             } else {
                                 Icon(imageVector = Icons.Default.FlashOn, contentDescription = "Auto")
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -239,17 +271,19 @@ fun DashboardScreen(
                             }
                         }
 
-                        OutlinedButton(
-                            onClick = onSimulateWebhook,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(46.dp)
-                                .testTag("quick_webhook_sim_button"),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(imageVector = Icons.Default.Sync, contentDescription = "Simulate")
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Webhook", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        if (showDebugWebhook) {
+                            OutlinedButton(
+                                onClick = onSimulateWebhook,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("quick_webhook_sim_button"),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.Sync, contentDescription = "Simulate")
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Webhook", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
                         }
                     }
                 }
@@ -268,7 +302,7 @@ fun DashboardScreen(
             val badgeColor = when {
                 payoutStatus?.payoutsEnabled == true -> OistarsGreenSuccess
                 payoutStatus?.configured == true -> OistarsOrangePending
-                else -> SleekMutedText
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
             Card(
                 shape = RoundedCornerShape(16.dp),
@@ -324,7 +358,7 @@ fun DashboardScreen(
                                     "Link an IBAN bank account or card via Stripe"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = SleekMutedText
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -369,12 +403,12 @@ fun DashboardScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Real-Time Payment Feed",
+                                text = "Recent Payment Feed",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                             )
                         }
                         Text(
-                            text = "LIVE GATEWAY",
+                            text = "GATEWAY",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = OistarsGreenSuccess
                         )
@@ -384,7 +418,11 @@ fun DashboardScreen(
 
                     if (recentPayments.isEmpty()) {
                         Text(
-                            text = "No recent payments captured. Click 'Webhook' above to simulate a live transaction.",
+                            text = if (showDebugWebhook) {
+                                "No recent payments captured. Tap 'Webhook' above to simulate a payment in debug mode."
+                            } else {
+                                "No recent payments captured yet."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                         )
@@ -409,8 +447,11 @@ fun DashboardScreen(
                                     )
                                 }
                                 Text(
-                                    text = "+$${String.format("%.2f", pay.amount)}",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                    text = Money.formatSigned(pay.amountMinor, pay.currency),
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
                                     color = OistarsGreenSuccess
                                 )
                             }
@@ -440,11 +481,19 @@ fun DashboardScreen(
             }
         }
 
-        items(recentInvoices.take(4)) { invoice ->
+        items(recentInvoices.take(4), key = { it.id }) { invoice ->
             InvoiceItemRow(
                 invoice = invoice,
                 onClick = { onSelectInvoice(invoice) }
             )
         }
+    }
+}
+
+private fun formatMetricTotals(byCurrency: Map<String, Long>, fallbackCurrency: String): String {
+    if (byCurrency.isEmpty()) return Money.format(0L, fallbackCurrency)
+    val sorted = byCurrency.entries.sortedByDescending { it.value }
+    return sorted.joinToString("\n") { (currency, amountMinor) ->
+        Money.format(amountMinor, currency)
     }
 }

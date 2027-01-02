@@ -1,5 +1,8 @@
 package com.example.ui.screens.book
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -43,6 +46,10 @@ fun AccountSettingsPage(
     ) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onJumpToPage: (Int) -> Unit,
+    onOpenPayoutPage: () -> Unit = {},
+    onExportJsonBackup: (Uri) -> Unit = {},
+    onExportCsvLedger: (Uri) -> Unit = {},
+    onRestoreJsonBackup: (Uri) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var companyName by remember(settings.companyName) { mutableStateOf(settings.companyName) }
@@ -50,6 +57,18 @@ fun AccountSettingsPage(
     var ownerEmail by remember(settings.ownerEmail) { mutableStateOf(settings.ownerEmail) }
     var defaultCurrency by remember(settings.defaultCurrency) { mutableStateOf(settings.defaultCurrency) }
     var acceptedTerms by remember(settings.acceptedTerms) { mutableStateOf(settings.acceptedTerms) }
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> uri?.let(onExportJsonBackup) }
+
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri -> uri?.let(onExportCsvLedger) }
+
+    val restoreJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> uri?.let(onRestoreJsonBackup) }
 
     val completedSteps = listOf(
         settings.onboardingCompleted,
@@ -126,9 +145,9 @@ fun AccountSettingsPage(
                     )
 
                     ChecklistRow("Business profile & terms", settings.onboardingCompleted) {}
-                    ChecklistRow("Server API key saved", hasSavedBackendKey) { onJumpToPage(0) }
-                    ChecklistRow("IBAN payout destination linked", isPayoutLinked) { onJumpToPage(0) }
-                    ChecklistRow("Google Form intake link set", hasValidGoogleForm) { onJumpToPage(2) }
+                    ChecklistRow("Server API key saved", hasSavedBackendKey) { onOpenPayoutPage() }
+                    ChecklistRow("IBAN payout destination linked", isPayoutLinked) { onOpenPayoutPage() }
+                    ChecklistRow("Contact Client Services form ready", hasValidGoogleForm) { onJumpToPage(1) }
                 }
             }
         }
@@ -178,7 +197,7 @@ fun AccountSettingsPage(
                         value = ownerEmail,
                         onValueChange = { ownerEmail = it },
                         label = { Text("Owner Contact Email") },
-                        placeholder = { Text("you@yourbusiness.com") },
+                        placeholder = { Text("joeyaleskantelt1@gmail.com") },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -223,7 +242,7 @@ fun AccountSettingsPage(
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
                             )
                             TextButton(
-                                onClick = { onJumpToPage(3) },
+                                onClick = { onJumpToPage(2) },
                                 contentPadding = PaddingValues(0.dp),
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
@@ -294,6 +313,76 @@ fun AccountSettingsPage(
                         style = MaterialTheme.typography.bodySmall,
                         color = SleekMutedText
                     )
+                }
+            }
+        }
+
+        // Local Backup & Export Card (zero storage permissions via SAF)
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("account_backup_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Backup & Export",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "Move invoices, clients, payments, and rules across devices. API keys and raw IBANs are never included.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SleekMutedText
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { exportJsonLauncher.launch("oistars-billing-backup.json") },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("export_json_backup_button")
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Export JSON", fontWeight = FontWeight.SemiBold)
+                        }
+                        OutlinedButton(
+                            onClick = { exportCsvLauncher.launch("oistars-invoices.csv") },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("export_csv_ledger_button")
+                        ) {
+                            Icon(Icons.Default.TableChart, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Export CSV", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Button(
+                        onClick = { restoreJsonLauncher.launch(arrayOf("application/json", "text/plain")) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("restore_json_backup_button")
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Restore JSON Backup", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }

@@ -32,6 +32,7 @@ interface PayoutRepository {
     fun formatIbanDisplay(raw: String): String
     fun isValidIban(raw: String): Boolean
     fun defaultCurrencyForIban(raw: String): String
+    fun allowedCurrenciesForIban(raw: String): List<String>
     fun supportedPayoutCountries(): List<String>
     fun supportedIbanCurrencies(): List<String>
 
@@ -40,7 +41,8 @@ interface PayoutRepository {
         iban: String,
         accountHolderName: String,
         currency: String,
-        accountHolderType: String
+        accountHolderType: String,
+        ownerEmail: String? = null
     ): PayoutResult<PayoutDestinationInfo>
 
     /**
@@ -53,7 +55,8 @@ interface PayoutRepository {
         iban: String,
         accountHolderName: String,
         currency: String,
-        accountHolderType: String
+        accountHolderType: String,
+        ownerEmail: String? = null
     ): PayoutResult<PayoutDestinationInfo>
 
     suspend fun createOnboardingLink(country: String, email: String?): PayoutResult<String>
@@ -89,6 +92,9 @@ class StripePayoutRepository(context: Context) : PayoutRepository {
     override fun defaultCurrencyForIban(raw: String): String =
         StripePayoutClient.defaultCurrencyForIban(raw)
 
+    override fun allowedCurrenciesForIban(raw: String): List<String> =
+        StripePayoutClient.allowedCurrenciesForIban(raw)
+
     override fun supportedPayoutCountries(): List<String> = SUPPORTED_PAYOUT_COUNTRIES
 
     override fun supportedIbanCurrencies(): List<String> = SUPPORTED_IBAN_CURRENCIES
@@ -100,7 +106,8 @@ class StripePayoutRepository(context: Context) : PayoutRepository {
         iban: String,
         accountHolderName: String,
         currency: String,
-        accountHolderType: String
+        accountHolderType: String,
+        ownerEmail: String?
     ): PayoutResult<PayoutDestinationInfo> {
         val cleanName = accountHolderName.trim()
         if (cleanName.isEmpty()) {
@@ -110,18 +117,21 @@ class StripePayoutRepository(context: Context) : PayoutRepository {
         if (!isValidIban(normalizedIban)) {
             return PayoutResult.Failure("Please enter a valid IBAN (MOD-97 checksum failed).")
         }
-        val safeCurrency = currency.trim().uppercase().takeIf { it in SUPPORTED_IBAN_CURRENCIES }
+        val allowedCurrencies = allowedCurrenciesForIban(normalizedIban)
+        val safeCurrency = currency.trim().uppercase().takeIf { it in allowedCurrencies }
             ?: defaultCurrencyForIban(normalizedIban)
         val safeHolderType = if (accountHolderType.trim().lowercase() == "individual") {
             "individual"
         } else {
             "company"
         }
+        val safeEmail = ownerEmail?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_OWNER_EMAIL
         return StripePayoutClient.attachIbanDestination(
             iban = normalizedIban,
             accountHolderName = cleanName,
             currency = safeCurrency,
-            accountHolderType = safeHolderType
+            accountHolderType = safeHolderType,
+            ownerEmail = safeEmail
         ).toPayoutResult("Unable to link IBAN destination.")
     }
 
@@ -130,7 +140,8 @@ class StripePayoutRepository(context: Context) : PayoutRepository {
         iban: String,
         accountHolderName: String,
         currency: String,
-        accountHolderType: String
+        accountHolderType: String,
+        ownerEmail: String?
     ): PayoutResult<PayoutDestinationInfo> {
         val trimmedKey = adminApiKey.trim()
         if (trimmedKey.length < MIN_ADMIN_KEY_LENGTH) {
@@ -147,18 +158,21 @@ class StripePayoutRepository(context: Context) : PayoutRepository {
         if (!isValidIban(normalizedIban)) {
             return PayoutResult.Failure("Please enter a valid IBAN (MOD-97 checksum failed).")
         }
-        val safeCurrency = currency.trim().uppercase().takeIf { it in SUPPORTED_IBAN_CURRENCIES }
+        val allowedCurrencies = allowedCurrenciesForIban(normalizedIban)
+        val safeCurrency = currency.trim().uppercase().takeIf { it in allowedCurrencies }
             ?: defaultCurrencyForIban(normalizedIban)
         val safeHolderType = if (accountHolderType.trim().lowercase() == "individual") {
             "individual"
         } else {
             "company"
         }
+        val safeEmail = ownerEmail?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_OWNER_EMAIL
         val result = StripePayoutClient.attachIbanDestination(
             iban = normalizedIban,
             accountHolderName = cleanName,
             currency = safeCurrency,
             accountHolderType = safeHolderType,
+            ownerEmail = safeEmail,
             adminApiKeyOverride = trimmedKey
         ).toPayoutResult(
             fallbackMessage = "Unable to link IBAN destination.",
@@ -207,6 +221,7 @@ class StripePayoutRepository(context: Context) : PayoutRepository {
         const val MIN_ADMIN_KEY_LENGTH = 32
         const val INVALID_API_KEY_MESSAGE = "Invalid backend API key."
         const val DEFAULT_COMPANY_NAME = "OISTARS"
+        const val DEFAULT_OWNER_EMAIL = "joeyaleskantelt1@gmail.com"
 
         val SUPPORTED_PAYOUT_COUNTRIES = listOf(
             "DE", "FR", "NL", "IE", "ES", "IT", "BE", "AT", "GB", "CH", "SE", "NO", "DK", "PL", "US", "CA", "AU"

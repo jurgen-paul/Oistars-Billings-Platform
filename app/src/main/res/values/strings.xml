@@ -27,7 +27,7 @@
     <string name="payout_onboarding_required_body">Start Stripe Connect Express onboarding once so Stripe creates your connected account ID, then return to link your IBAN.</string>
     <string name="payout_business_country_label">Business Country</string>
     <string name="payout_owner_email_label">Account Email (optional)</string>
-    <string name="payout_owner_email_placeholder">billing@yourbusiness.com</string>
+    <string name="payout_owner_email_placeholder">joeyaleskantelt1@gmail.com</string>
     <string name="payout_start_onboarding_button">Setup Payout Destination</string>
     <string name="payout_resume_onboarding_button">Resume Payout Setup</string>
     <string name="payout_update_onboarding_button">Update Payout Details</string>

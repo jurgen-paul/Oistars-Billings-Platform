@@ -8,6 +8,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -24,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.theme.*
+import com.example.util.Money
 import com.example.util.PayoutStatus
 import com.example.util.RecentPayoutItem
 import java.text.SimpleDateFormat
@@ -340,19 +342,6 @@ fun IbanLinkSection(
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            AnimatedVisibility(visible = !isAccountConfigured) {
-                PayoutNoticeCard(
-                    title = stringResource(R.string.payout_onboarding_required_title),
-                    message = stringResource(R.string.payout_onboarding_required_body),
-                    icon = Icons.Default.Info,
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    actionLabel = stringResource(R.string.payout_start_onboarding_button),
-                    onAction = onStartOnboardingPrompt,
-                    actionTestTag = "iban_onboarding_shortcut_button"
-                )
-            }
-
             OutlinedTextField(
                 value = accountHolderName,
                 onValueChange = onAccountHolderNameChange,
@@ -534,7 +523,7 @@ fun RecentPayoutsSection(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.ReceiptLong,
+                            imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
                             contentDescription = null,
                             tint = SleekMutedText,
                             modifier = Modifier.size(20.dp)
@@ -570,8 +559,11 @@ fun RecentPayoutsSection(
                     ) {
                         Column {
                             Text(
-                                text = "${item.currency} ${String.format(Locale.US, "%.2f", item.amount)}",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                                text = Money.format(item.amountMinor, item.currency),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                )
                             )
                             Text(
                                 text = item.arrivalDate?.let { "Est. ${dateFormat.format(Date(it))}" } ?: item.id,

@@ -1,5 +1,6 @@
 package com.example.ui.screens.book
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -12,6 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -39,15 +41,15 @@ private data class BookChapter(
 )
 
 private val BOOK_CHAPTERS = listOf(
-    BookChapter("Payout Destination", "Payout", Icons.Default.AccountBalance),
     BookChapter("Account Settings", "Account", Icons.Default.ManageAccounts),
-    BookChapter("Google Form", "Form", Icons.Default.Description),
-    BookChapter("Documents & Manuals", "Docs", Icons.Default.MenuBook)
+    BookChapter("Contact Client Services", "Services", Icons.Default.SupportAgent),
+    BookChapter("Documents & Manuals", "Docs", Icons.AutoMirrored.Filled.MenuBook)
 )
 
 /**
- * Book-style HorizontalPager combining Payout Destination, Account Settings (for new users),
- * Google Form intake link, and offline Documents into smooth swipeable, scrollable chapters.
+ * Book-style HorizontalPager combining Account Settings (for new users),
+ * Contact Client Services Google Form, and offline Documents into smooth swipeable chapters.
+ * Payouts now live on their own dedicated page.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,10 +70,11 @@ fun BusinessBookScreen(
     isValidIban: (String) -> Boolean,
     defaultCurrencyForIban: (String) -> String,
     onNavigateBack: () -> Unit,
-    onRefreshPayout: () -> Unit,
-    onClearPayoutFeedback: () -> Unit,
-    onStartOnboarding: (country: String, email: String?) -> Unit,
-    onOpenDashboard: () -> Unit,
+    onOpenPayoutPage: () -> Unit = {},
+    onRefreshPayout: () -> Unit = {},
+    onClearPayoutFeedback: () -> Unit = {},
+    onStartOnboarding: (country: String, email: String?) -> Unit = { _, _ -> },
+    onOpenDashboard: () -> Unit = {},
     onLinkIbanWithAdminKey: (
         adminApiKey: String,
         iban: String,
@@ -79,14 +82,14 @@ fun BusinessBookScreen(
         currency: String,
         accountHolderType: String,
         onSuccess: () -> Unit
-    ) -> Unit,
+    ) -> Unit = { _, _, _, _, _, _ -> },
     onLinkIbanWithSavedKey: (
         iban: String,
         accountHolderName: String,
         currency: String,
         accountHolderType: String,
         onSuccess: () -> Unit
-    ) -> Unit,
+    ) -> Unit = { _, _, _, _, _ -> },
     onSaveAccountProfile: (
         companyName: String,
         ownerName: String,
@@ -98,6 +101,9 @@ fun BusinessBookScreen(
     onSaveGoogleFormUrl: (String) -> Unit,
     onOpenGoogleForm: (String) -> Unit,
     onShareGoogleForm: (String) -> Unit,
+    onExportJsonBackup: (Uri) -> Unit = {},
+    onExportCsvLedger: (Uri) -> Unit = {},
+    onRestoreJsonBackup: (Uri) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onNavigateBack)
@@ -287,29 +293,7 @@ fun BusinessBookScreen(
                         }
                 ) {
                     when (page) {
-                        0 -> UnifiedPayoutPage(
-                            defaultCompanyName = settings.companyName,
-                            defaultOwnerEmail = settings.ownerEmail,
-                            payoutStatus = payoutStatus,
-                            isLoading = isPayoutLoading,
-                            errorMessage = payoutError,
-                            successMessage = payoutSuccessMessage,
-                            isBackendConfigured = isPayoutBackendConfigured,
-                            hasSavedBackendKey = hasSavedBackendKey,
-                            supportedCountries = supportedCountries,
-                            supportedCurrencies = supportedCurrencies,
-                            normalizeIban = normalizeIban,
-                            formatIbanDisplay = formatIbanDisplay,
-                            isValidIban = isValidIban,
-                            defaultCurrencyForIban = defaultCurrencyForIban,
-                            onRefresh = onRefreshPayout,
-                            onClearFeedback = onClearPayoutFeedback,
-                            onStartOnboarding = onStartOnboarding,
-                            onOpenDashboard = onOpenDashboard,
-                            onLinkIbanWithAdminKey = onLinkIbanWithAdminKey,
-                            onLinkIbanWithSavedKey = onLinkIbanWithSavedKey
-                        )
-                        1 -> AccountSettingsPage(
+                        0 -> AccountSettingsPage(
                             settings = settings,
                             hasSavedBackendKey = hasSavedBackendKey,
                             isPayoutLinked = payoutStatus?.destination != null,
@@ -318,16 +302,20 @@ fun BusinessBookScreen(
                             onThemeModeChange = onThemeModeChange,
                             onJumpToPage = { target ->
                                 scope.launch { pagerState.animateScrollToPage(target) }
-                            }
+                            },
+                            onOpenPayoutPage = onOpenPayoutPage,
+                            onExportJsonBackup = onExportJsonBackup,
+                            onExportCsvLedger = onExportCsvLedger,
+                            onRestoreJsonBackup = onRestoreJsonBackup
                         )
-                        2 -> GoogleFormPage(
+                        1 -> GoogleFormPage(
                             savedUrl = settings.googleFormUrl,
                             companyName = settings.companyName,
                             onSaveUrl = onSaveGoogleFormUrl,
                             onOpenForm = onOpenGoogleForm,
                             onShareForm = onShareGoogleForm
                         )
-                        3 -> DocumentsPage(invoiceCount = invoiceCount)
+                        2 -> DocumentsPage(invoiceCount = invoiceCount)
                     }
                 }
             }

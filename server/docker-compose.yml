@@ -1,0 +1,47 @@
+services:
+  billing-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: oistars-billing-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: "8000"
+      INVOICE_STATE_FILE: /data/.invoices.json
+      PAYOUT_STATE_FILE: /data/.payout-account.json
+    volumes:
+      - billing_data:/data
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/api/health | grep -q '\"ok\":true' || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: oistars-billing-caddy
+    restart: unless-stopped
+    depends_on:
+      billing-api:
+        condition: service_healthy
+    environment:
+      API_DOMAIN: ${API_DOMAIN:-api.your-domain.nl}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  billing_data:
+  caddy_data:
+  caddy_config:

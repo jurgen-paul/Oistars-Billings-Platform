@@ -52,7 +52,7 @@ async function initializeCheckout() {
     const configData = await configRes.json();
     if (!configRes.ok || !configData.publishableKey) {
       showBanner(
-        configData.error || "Stripe publishable key is missing. See STRIPE_INTEGRATION_TODO.md.",
+        configData.error || "Stripe publishable key is missing. See server/DEPLOY.md.",
         "error"
       );
       return;

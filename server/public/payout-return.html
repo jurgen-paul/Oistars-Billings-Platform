@@ -9,27 +9,28 @@
         margin: 0;
         padding: 40px 16px;
         font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        background-color: #f6f8f5;
-        color: #30313d;
+        background-color: #f5f5ef;
+        color: #1c2421;
       }
       .card {
         max-width: 480px;
         margin: 0 auto;
         background: #ffffff;
-        border: 1px solid #e3e8e0;
-        border-radius: 12px;
+        border: 1px solid #d9e1dc;
+        border-radius: 16px;
         padding: 28px;
-        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+        box-shadow: 0 2px 12px rgba(18, 59, 52, 0.06);
       }
       h1 {
         font-size: 20px;
         margin: 0 0 8px;
+        color: #123b34;
       }
       p {
         font-size: 14px;
         line-height: 1.5;
-        color: #4f584c;
-        margin: 0 0 12px;
+        color: #4a5954;
+        margin: 0 0 14px;
       }
       .badge {
         display: inline-block;
@@ -47,17 +48,18 @@
       }
       .badge.error {
         background: #fdf2f4;
-        color: #df1b41;
+        color: #b42318;
       }
-      button {
-        margin-top: 8px;
-        padding: 10px 16px;
-        border-radius: 8px;
-        border: none;
-        background: #386b1f;
-        color: #ffffff;
+      a.app-btn {
+        display: inline-block;
+        margin-top: 6px;
+        padding: 12px 18px;
+        border-radius: 10px;
+        background: #123b34;
+        color: #f5f5ef;
+        text-decoration: none;
+        font-size: 14px;
         font-weight: 600;
-        cursor: pointer;
       }
     </style>
   </head>
@@ -66,57 +68,38 @@
       <div id="status-badge" class="badge">Checking payout status…</div>
       <h1 id="status-title">Confirming your payout destination</h1>
       <p id="status-message">Please wait while we verify your Stripe account status.</p>
-      <button id="retry-btn" type="button" hidden>Resume Payout Setup</button>
+      <a class="app-btn" href="easypayouts://payout">Open Easy Payouts in App</a>
     </main>
     <script>
-      async function resumeOnboarding() {
-        const btn = document.getElementById("retry-btn");
-        btn.disabled = true;
-        btn.textContent = "Opening Stripe…";
-        try {
-          const res = await fetch("/api/payout/onboarding-link", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({}),
-          });
-          const data = await res.json();
-          if (!res.ok || !data.url) {
-            throw new Error(data.error || "Unable to create onboarding link.");
-          }
-          const parsed = new URL(data.url);
-          if (parsed.protocol === "https:" && parsed.hostname.endsWith(".stripe.com")) {
-            window.location.assign(parsed.toString());
-          } else {
-            throw new Error("Unexpected onboarding URL host.");
-          }
-        } catch (err) {
-          btn.disabled = false;
-          btn.textContent = "Resume Payout Setup";
-          document.getElementById("status-message").textContent =
-            err.message || "Unable to resume onboarding.";
-        }
-      }
-
       async function loadPayoutStatus() {
         const badge = document.getElementById("status-badge");
         const title = document.getElementById("status-title");
         const message = document.getElementById("status-message");
-        const retryBtn = document.getElementById("retry-btn");
         const params = new URLSearchParams(window.location.search);
-
-        retryBtn.addEventListener("click", resumeOnboarding);
+        const returnToken = params.get("rt") || "";
 
         if (params.get("refresh") === "1") {
           badge.textContent = "Session Expired";
           badge.className = "badge pending";
-          title.textContent = "Resume payout destination setup";
-          message.textContent = "Your onboarding link expired before completion. Click below to continue on Stripe.";
-          retryBtn.hidden = false;
+          title.textContent = "Resume verification in the app";
+          message.textContent =
+            "Your Stripe verification link expired. Open Easy Payouts in Oistars Billing and tap Complete Verification to continue securely.";
+          return;
+        }
+
+        if (!/^[a-f0-9]{48}$/.test(returnToken)) {
+          badge.textContent = "Return to App";
+          badge.className = "badge pending";
+          title.textContent = "Check payout status in Oistars Billing";
+          message.textContent =
+            "This link does not include a valid return token. Open Easy Payouts in the app and tap Refresh to view your latest status.";
           return;
         }
 
         try {
-          const res = await fetch("/api/payout/status");
+          const res = await fetch(`/api/payout/return-status?rt=${encodeURIComponent(returnToken)}`, {
+            cache: "no-store",
+          });
           const data = await res.json();
           if (!res.ok) {
             throw new Error(data.error || "Unable to verify payout status.");
@@ -132,19 +115,21 @@
             badge.textContent = "Verification Pending";
             badge.className = "badge pending";
             title.textContent = "Details submitted to Stripe";
-            message.textContent = "Stripe is reviewing your payout details. Return to Oistars Billing and tap Refresh Status to check progress.";
+            message.textContent =
+              "Stripe is reviewing your verification details. Return to Easy Payouts and tap Refresh to check progress.";
           } else {
             badge.textContent = "Action Required";
             badge.className = "badge pending";
             title.textContent = "More information needed";
-            message.textContent = "Your payout destination is not active yet. Resume setup on Stripe to finish verification.";
-            retryBtn.hidden = false;
+            message.textContent =
+              "Your payout destination is not active yet. Return to Easy Payouts and tap Complete Verification to finish setup.";
           }
         } catch (err) {
-          badge.textContent = "Status Error";
+          badge.textContent = "Status Unavailable";
           badge.className = "badge error";
-          title.textContent = "Could not verify payout status";
-          message.textContent = err.message || "Please return to Oistars Billing and refresh.";
+          title.textContent = "Open the app to confirm status";
+          message.textContent =
+            err.message || "Please return to Oistars Billing and tap Refresh.";
         }
       }
 

@@ -84,6 +84,7 @@ An Android application built with **Kotlin** and **Jetpack Compose**, featuring 
 | :--- | :--- |
 | [User Manual](docs/USER_MANUAL.md) | Step-by-step guide for invoices, clients, auto-rules, Stripe Checkout & IBAN payouts |
 | [Stripe Integration TODO](STRIPE_INTEGRATION_TODO.md) | Checkout & Connect Express setup, FastAPI/Node.js backends, test cards & test IBAN |
+| [Google Pay & Wallet MCP](docs/GOOGLE_PAY_MCP.md) | Official Google Pay & Wallet Developer MCP server setup (`.mcp.json` & `.vscode/mcp.json`) |
 | [Security Policy](SECURITY.md) | Vulnerability reporting, secret isolation, HTTPS & webhook safeguards |
 | [ProGuard / R8 Guide](docs/PROGUARD_R8.md) | Release shrinking/obfuscation rules ([app/proguard-rules.pro](app/proguard-rules.pro)) |
 | [OpenSSF & Badges Guide](docs/SSF_BADGES.md) | Live OpenSSF Scorecard workflow & badge activation instructions |

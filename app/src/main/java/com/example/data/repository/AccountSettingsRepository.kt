@@ -26,19 +26,20 @@ enum class ThemeMode(val label: String) {
 }
 
 data class AccountSettings(
-    val companyName: String = "OISTARS",
+    val companyName: String = AccountSettingsRepository.DEFAULT_COMPANY_NAME,
     val ownerName: String = "",
-    val ownerEmail: String = "",
-    val defaultCurrency: String = "USD",
+    val ownerEmail: String = AccountSettingsRepository.DEFAULT_OWNER_EMAIL,
+    val defaultCurrency: String = "EUR",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val googleFormUrl: String = "",
+    val googleFormUrl: String = AccountSettingsRepository.DEFAULT_GOOGLE_FORM_URL,
     val acceptedTerms: Boolean = false,
-    val onboardingCompleted: Boolean = false
+    val onboardingCompleted: Boolean = false,
+    val hasSeededSampleData: Boolean = false
 )
 
 /**
  * Local DataStore-backed preferences for new-user account setup, appearance,
- * and owner-configured Google Form intake link.
+ * and the Contact Client Services Google Form link.
  * Sensitive credentials (ADMIN_API_KEY, raw IBANs) are never stored here.
  */
 class AccountSettingsRepository(context: Context) {
@@ -54,18 +55,20 @@ class AccountSettingsRepository(context: Context) {
         val GOOGLE_FORM_URL = stringPreferencesKey("google_form_url")
         val ACCEPTED_TERMS = booleanPreferencesKey("accepted_terms")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val HAS_SEEDED_SAMPLE_DATA = booleanPreferencesKey("has_seeded_sample_data")
     }
 
     val settings: Flow<AccountSettings> = dataStore.data.map { prefs ->
         AccountSettings(
-            companyName = prefs[Keys.COMPANY_NAME].orEmpty().ifBlank { "OISTARS" },
+            companyName = prefs[Keys.COMPANY_NAME].orEmpty().ifBlank { DEFAULT_COMPANY_NAME },
             ownerName = prefs[Keys.OWNER_NAME].orEmpty(),
-            ownerEmail = prefs[Keys.OWNER_EMAIL].orEmpty(),
-            defaultCurrency = prefs[Keys.DEFAULT_CURRENCY].orEmpty().ifBlank { "USD" },
+            ownerEmail = prefs[Keys.OWNER_EMAIL].orEmpty().ifBlank { DEFAULT_OWNER_EMAIL },
+            defaultCurrency = prefs[Keys.DEFAULT_CURRENCY].orEmpty().ifBlank { "EUR" },
             themeMode = ThemeMode.fromName(prefs[Keys.THEME_MODE]),
-            googleFormUrl = prefs[Keys.GOOGLE_FORM_URL].orEmpty(),
+            googleFormUrl = prefs[Keys.GOOGLE_FORM_URL].orEmpty().ifBlank { DEFAULT_GOOGLE_FORM_URL },
             acceptedTerms = prefs[Keys.ACCEPTED_TERMS] ?: false,
-            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false
+            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
+            hasSeededSampleData = prefs[Keys.HAS_SEEDED_SAMPLE_DATA] ?: false
         )
     }
 
@@ -77,10 +80,10 @@ class AccountSettingsRepository(context: Context) {
         acceptedTerms: Boolean
     ) {
         dataStore.edit { prefs ->
-            prefs[Keys.COMPANY_NAME] = companyName.trim().ifBlank { "OISTARS" }
+            prefs[Keys.COMPANY_NAME] = companyName.trim().ifBlank { DEFAULT_COMPANY_NAME }
             prefs[Keys.OWNER_NAME] = ownerName.trim()
-            prefs[Keys.OWNER_EMAIL] = ownerEmail.trim()
-            prefs[Keys.DEFAULT_CURRENCY] = defaultCurrency.trim().uppercase().ifBlank { "USD" }
+            prefs[Keys.OWNER_EMAIL] = ownerEmail.trim().ifBlank { DEFAULT_OWNER_EMAIL }
+            prefs[Keys.DEFAULT_CURRENCY] = defaultCurrency.trim().uppercase().ifBlank { "EUR" }
             prefs[Keys.ACCEPTED_TERMS] = acceptedTerms
             prefs[Keys.ONBOARDING_COMPLETED] = acceptedTerms && companyName.isNotBlank()
         }
@@ -98,7 +101,18 @@ class AccountSettingsRepository(context: Context) {
         }
     }
 
+    suspend fun markSampleDataSeeded() {
+        dataStore.edit { prefs ->
+            prefs[Keys.HAS_SEEDED_SAMPLE_DATA] = true
+        }
+    }
+
     companion object {
+        const val DEFAULT_COMPANY_NAME = "OISTARS"
+        const val DEFAULT_OWNER_EMAIL = "joeyaleskantelt1@gmail.com"
+        const val DEFAULT_GOOGLE_FORM_URL =
+            "https://docs.google.com/forms/d/e/1FAIpQLSdnvstrpUUPVZK2blnYXjPS_HmDaEyDbIyybh1ajy9qStnB1w/viewform?usp=publish-editor"
+
         val SUPPORTED_CURRENCIES = listOf("USD", "EUR", "GBP", "CHF", "CAD", "AUD", "JPY", "INR")
     }
 }

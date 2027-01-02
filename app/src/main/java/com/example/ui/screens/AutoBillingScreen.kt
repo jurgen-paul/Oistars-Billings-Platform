@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AutomatedBillingRule
 import com.example.ui.theme.OistarsAmberTertiary
+import com.example.util.Money
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -181,10 +182,11 @@ fun AutoBillingScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "$${String.format("%.2f", rule.amount)} / ${rule.frequency}",
+                                    text = "${Money.format(rule.amountMinor, rule.currency)} / ${rule.frequency}",
                                     style = MaterialTheme.typography.titleSmall.copy(
                                         fontWeight = FontWeight.Bold,
-                                        color = OistarsAmberTertiary
+                                        color = OistarsAmberTertiary,
+                                        fontFeatureSettings = "tnum"
                                     )
                                 )
 
@@ -196,11 +198,11 @@ fun AutoBillingScreen(
 
                                 IconButton(
                                     onClick = { onDeleteRule(rule) },
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.testTag("delete_rule_${rule.id}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Delete,
-                                        contentDescription = "Delete",
+                                        contentDescription = "Delete Rule",
                                         tint = MaterialTheme.colorScheme.error
                                     )
                                 }

@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -8,6 +9,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,10 +33,12 @@ import com.example.util.BackendAuth
 class MainActivity : ComponentActivity() {
 
     private val viewModel: BillingViewModel by viewModels()
+    private val deepLinkOpenPayout = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handlePayoutDeepLink(intent)
 
         setContent {
             val settings by viewModel.accountSettings.collectAsStateWithLifecycle()
@@ -43,15 +48,38 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.DARK -> true
             }
             OistarsBillingTheme(darkTheme = darkTheme) {
-                BillingAppScreen(viewModel = viewModel)
+                BillingAppScreen(
+                    viewModel = viewModel,
+                    openPayoutOnLaunch = deepLinkOpenPayout.value,
+                    onConsumePayoutDeepLink = { deepLinkOpenPayout.value = false }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handlePayoutDeepLink(intent)
+    }
+
+    private fun handlePayoutDeepLink(intent: Intent?) {
+        val data = intent?.data ?: return
+        val scheme = data.scheme?.lowercase()
+        val host = data.host?.lowercase()
+        if (scheme == "easypayouts" || (scheme == "oistars" && host == "payout")) {
+            deepLinkOpenPayout.value = true
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BillingAppScreen(viewModel: BillingViewModel) {
+fun BillingAppScreen(
+    viewModel: BillingViewModel,
+    openPayoutOnLaunch: Boolean = false,
+    onConsumePayoutDeepLink: () -> Unit = {}
+) {
     val context = LocalContext.current
 
     val metrics by viewModel.metrics.collectAsStateWithLifecycle()
@@ -74,7 +102,22 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
     val payoutError by viewModel.payoutError.collectAsStateWithLifecycle()
     val payoutSuccessMessage by viewModel.payoutSuccessMessage.collectAsStateWithLifecycle()
     val hasBackendKey by viewModel.hasBackendKey.collectAsStateWithLifecycle()
+    val backendUrl by viewModel.backendUrl.collectAsStateWithLifecycle()
+    val isBackendConfigured by viewModel.isBackendConfigured.collectAsStateWithLifecycle()
     val accountSettings by viewModel.accountSettings.collectAsStateWithLifecycle()
+    val balancesSnapshot by viewModel.balancesSnapshot.collectAsStateWithLifecycle()
+    val isBalancesLoading by viewModel.isBalancesLoading.collectAsStateWithLifecycle()
+    val balancesError by viewModel.balancesError.collectAsStateWithLifecycle()
+    val pontoStatus by viewModel.pontoStatus.collectAsStateWithLifecycle()
+    val pontoAccounts by viewModel.pontoAccounts.collectAsStateWithLifecycle()
+    val selectedPontoAccountId by viewModel.selectedPontoAccountId.collectAsStateWithLifecycle()
+    val pontoTransactions by viewModel.pontoTransactions.collectAsStateWithLifecycle()
+    val pontoHasMoreTransactions by viewModel.pontoHasMoreTransactions.collectAsStateWithLifecycle()
+    val isPontoLoadingAccounts by viewModel.isPontoLoadingAccounts.collectAsStateWithLifecycle()
+    val isPontoLoadingTransactions by viewModel.isPontoLoadingTransactions.collectAsStateWithLifecycle()
+    val isPontoSyncing by viewModel.isPontoSyncing.collectAsStateWithLifecycle()
+    val pontoError by viewModel.pontoError.collectAsStateWithLifecycle()
+    val pontoSuccessMessage by viewModel.pontoSuccessMessage.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableIntStateOf(0) }
 
@@ -84,7 +127,23 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
     var showCreateProductDialog by remember { mutableStateOf(false) }
     var showCreateRuleDialog by remember { mutableStateOf(false) }
     var bookInitialPage by remember { mutableStateOf<Int?>(null) }
+    var showPayoutPage by remember { mutableStateOf(openPayoutOnLaunch) }
+    var showPontoPage by remember { mutableStateOf(false) }
     var showKeyDialog by remember { mutableStateOf(false) }
+    var paymentLinkDialogState by remember { mutableStateOf<Pair<com.example.data.model.Invoice, String>?>(null) }
+
+    val reconciledTransactionRefs = remember(payments) {
+        payments.map { it.transactionRef }.toSet()
+    }
+
+    LaunchedEffect(openPayoutOnLaunch) {
+        if (openPayoutOnLaunch) {
+            showPayoutPage = true
+            showPontoPage = false
+            bookInitialPage = null
+            onConsumePayoutDeepLink()
+        }
+    }
 
     // Toast triggers
     LaunchedEffect(toastMessage) {
@@ -106,16 +165,40 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
 
     val openBookPage = bookInitialPage
-    if (openBookPage != null) {
-        BusinessBookScreen(
-            initialPage = openBookPage,
-            settings = accountSettings,
-            invoiceCount = invoices.size,
+    if (showPontoPage) {
+        PontoBankingScreen(
+            pontoStatus = pontoStatus,
+            accounts = pontoAccounts,
+            selectedAccountId = selectedPontoAccountId,
+            transactions = pontoTransactions,
+            hasMoreTransactions = pontoHasMoreTransactions,
+            isLoadingAccounts = isPontoLoadingAccounts,
+            isLoadingTransactions = isPontoLoadingTransactions,
+            isSyncing = isPontoSyncing,
+            errorMessage = pontoError,
+            successMessage = pontoSuccessMessage,
+            isBackendConfigured = isBackendConfigured,
+            hasBackendKey = hasBackendKey,
+            invoices = invoices,
+            reconciledTransactionRefs = reconciledTransactionRefs,
+            onNavigateBack = { showPontoPage = false },
+            onOpenBackendSettings = { showKeyDialog = true },
+            onRefresh = { viewModel.loadPontoData() },
+            onSelectAccount = { viewModel.selectPontoAccount(it) },
+            onSyncAccount = { viewModel.syncSelectedPontoAccount() },
+            onLoadMore = { viewModel.loadMorePontoTransactions() },
+            onReconcileTransaction = { tx, inv -> viewModel.reconcilePontoTransaction(tx, inv) },
+            onDismissFeedback = { viewModel.clearPontoFeedback() }
+        )
+    } else if (showPayoutPage) {
+        StandalonePayoutScreen(
+            defaultCompanyName = accountSettings.companyName,
+            defaultOwnerEmail = accountSettings.ownerEmail,
             payoutStatus = payoutStatus,
-            isPayoutLoading = isPayoutLoading,
-            payoutError = payoutError,
-            payoutSuccessMessage = payoutSuccessMessage,
-            isPayoutBackendConfigured = viewModel.isPayoutBackendConfigured,
+            isLoading = isPayoutLoading,
+            errorMessage = payoutError,
+            successMessage = payoutSuccessMessage,
+            isBackendConfigured = isBackendConfigured,
             hasSavedBackendKey = hasBackendKey,
             supportedCountries = viewModel.supportedPayoutCountries,
             supportedCurrencies = viewModel.supportedIbanCurrencies,
@@ -123,13 +206,17 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
             formatIbanDisplay = viewModel::formatIbanDisplay,
             isValidIban = viewModel::isValidIban,
             defaultCurrencyForIban = viewModel::defaultCurrencyForIban,
-            onNavigateBack = { bookInitialPage = null },
-            onRefreshPayout = { viewModel.refreshPayoutStatus() },
-            onClearPayoutFeedback = { viewModel.clearPayoutFeedback() },
+            allowedCurrenciesForIban = viewModel::allowedCurrenciesForIban,
+            onNavigateBack = { showPayoutPage = false },
+            onOpenApiKeyDialog = { showKeyDialog = true },
+            onRefresh = { viewModel.refreshPayoutStatus() },
+            onClearFeedback = { viewModel.clearPayoutFeedback() },
             onStartOnboarding = { country, email ->
                 viewModel.startPayoutOnboarding(context, country, email)
             },
-            onOpenDashboard = { viewModel.openPayoutDashboard(context) },
+            onOpenDashboard = {
+                viewModel.openPayoutDashboard(context)
+            },
             onLinkIbanWithAdminKey = { adminKey, iban, holderName, currency, holderType, onSuccess ->
                 viewModel.configureAndLinkIbanWithAdminKey(
                     adminApiKey = adminKey,
@@ -137,6 +224,7 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
                     accountHolderName = holderName,
                     currency = currency,
                     accountHolderType = holderType,
+                    ownerEmail = accountSettings.ownerEmail,
                     onSuccess = onSuccess
                 )
             },
@@ -146,8 +234,33 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
                     accountHolderName = holderName,
                     currency = currency,
                     accountHolderType = holderType,
+                    ownerEmail = accountSettings.ownerEmail,
                     onSuccess = onSuccess
                 )
+            }
+        )
+    } else if (openBookPage != null) {
+        BusinessBookScreen(
+            initialPage = openBookPage,
+            settings = accountSettings,
+            invoiceCount = invoices.size,
+            payoutStatus = payoutStatus,
+            isPayoutLoading = isPayoutLoading,
+            payoutError = payoutError,
+            payoutSuccessMessage = payoutSuccessMessage,
+            isPayoutBackendConfigured = isBackendConfigured,
+            hasSavedBackendKey = hasBackendKey,
+            supportedCountries = viewModel.supportedPayoutCountries,
+            supportedCurrencies = viewModel.supportedIbanCurrencies,
+            normalizeIban = viewModel::normalizeIban,
+            formatIbanDisplay = viewModel::formatIbanDisplay,
+            isValidIban = viewModel::isValidIban,
+            defaultCurrencyForIban = viewModel::defaultCurrencyForIban,
+            onNavigateBack = { bookInitialPage = null },
+            onOpenPayoutPage = {
+                bookInitialPage = null
+                viewModel.clearPayoutFeedback()
+                showPayoutPage = true
             },
             onSaveAccountProfile = { company, owner, email, currency, accepted ->
                 viewModel.saveAccountProfile(company, owner, email, currency, accepted)
@@ -155,7 +268,10 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
             onThemeModeChange = { viewModel.updateThemeMode(it) },
             onSaveGoogleFormUrl = { viewModel.saveGoogleFormUrl(it) },
             onOpenGoogleForm = { viewModel.openGoogleForm(context, it) },
-            onShareGoogleForm = { viewModel.shareGoogleForm(context, it) }
+            onShareGoogleForm = { viewModel.shareGoogleForm(context, it) },
+            onExportJsonBackup = { uri -> viewModel.exportJsonBackupToUri(context, uri) },
+            onExportCsvLedger = { uri -> viewModel.exportInvoicesCsvToUri(context, uri) },
+            onRestoreJsonBackup = { uri -> viewModel.restoreJsonBackupFromUri(context, uri) }
         )
     } else {
         Scaffold(
@@ -182,13 +298,26 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
                     IconButton(
                         onClick = {
                             viewModel.clearPayoutFeedback()
-                            bookInitialPage = 1 // Account Settings chapter
+                            showPayoutPage = true
+                        },
+                        modifier = Modifier.testTag("topbar_payout_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AccountBalance,
+                            contentDescription = "Open Payouts page",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            viewModel.clearPayoutFeedback()
+                            bookInitialPage = 0 // Account Settings chapter
                         },
                         modifier = Modifier.testTag("topbar_book_hub_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.MenuBook,
-                            contentDescription = "Open Setup Book: Payout, Account, Form & Docs",
+                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                            contentDescription = "Open Setup Book: Account, Client Services & Docs",
                             tint = MaterialTheme.colorScheme.primary
                         )
                     }
@@ -226,7 +355,7 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
                 NavigationBarItem(
                     selected = currentTab == 1,
                     onClick = { currentTab = 1 },
-                    icon = { Icon(imageVector = Icons.Default.ReceiptLong, contentDescription = "Invoices") },
+                    icon = { Icon(imageVector = Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = "Invoices") },
                     label = { Text("Invoices", fontSize = 11.sp) },
                     modifier = Modifier.testTag("nav_tab_invoices")
                 )
@@ -275,7 +404,18 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
                     payoutStatus = payoutStatus,
                     onOpenPayoutSetup = {
                         viewModel.clearPayoutFeedback()
-                        bookInitialPage = 0 // Payout chapter
+                        showPayoutPage = true
+                    },
+                    balancesSnapshot = balancesSnapshot,
+                    isBalancesLoading = isBalancesLoading,
+                    balancesError = balancesError,
+                    isBalancesBackendConfigured = isBackendConfigured,
+                    hasBackendKey = hasBackendKey,
+                    onRefreshBalances = { viewModel.refreshBalances() },
+                    onConfigureBackendKey = { showKeyDialog = true },
+                    onOpenPontoBanking = {
+                        viewModel.clearPontoFeedback()
+                        showPontoPage = true
                     }
                 )
                 1 -> InvoicesScreen(
@@ -321,8 +461,8 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
             invoice = inv,
             items = selectedInvoiceItems,
             onDismiss = { viewModel.selectInvoice(null) },
-            onRecordPayment = { amount, method ->
-                viewModel.recordManualPayment(inv, amount, method)
+            onRecordPayment = { amountMinor, method ->
+                viewModel.recordManualPayment(inv, amountMinor, method)
             },
             onPayWithStripe = {
                 if (BackendAuth.current.isBlank()) {
@@ -330,7 +470,25 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
                 } else {
                     viewModel.openStripeCheckout(context, inv)
                 }
+            },
+            onShowPaymentLinkQr = {
+                if (BackendAuth.current.isBlank()) {
+                    showKeyDialog = true
+                } else {
+                    viewModel.createPaymentLinkForQr(inv) { url ->
+                        paymentLinkDialogState = inv to url
+                    }
+                }
             }
+        )
+    }
+
+    // Shareable Payment Link & QR Dialog
+    paymentLinkDialogState?.let { (inv, url) ->
+        PaymentLinkQrDialog(
+            invoice = inv,
+            paymentUrl = url,
+            onDismiss = { paymentLinkDialogState = null }
         )
     }
 
@@ -339,9 +497,10 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
         CreateInvoiceDialog(
             clients = clients,
             products = products,
+            defaultCurrency = accountSettings.defaultCurrency,
             onDismiss = { showCreateInvoiceDialog = false },
-            onCreateInvoice = { client, dueDateDays, items, isRecurring, recurringInterval, notes ->
-                viewModel.createInvoice(client, dueDateDays, items, isRecurring, recurringInterval, notes)
+            onCreateInvoice = { client, dueDateDays, lineInputs, discountMinor, isRecurring, recurringInterval, notes ->
+                viewModel.createInvoice(client, dueDateDays, lineInputs, discountMinor, isRecurring, recurringInterval, notes)
             }
         )
     }
@@ -359,9 +518,10 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
     // Create Product Dialog
     if (showCreateProductDialog) {
         CreateProductDialog(
+            defaultCurrency = accountSettings.defaultCurrency,
             onDismiss = { showCreateProductDialog = false },
-            onAddProduct = { title, desc, price, unitType, tax ->
-                viewModel.addProduct(title, desc, price, unitType, tax)
+            onAddProduct = { title, desc, priceMinor, currency, unitType, taxBps ->
+                viewModel.addProduct(title, desc, priceMinor, currency, unitType, taxBps)
             }
         )
     }
@@ -371,23 +531,31 @@ fun BillingAppScreen(viewModel: BillingViewModel) {
         CreateRuleDialog(
             clients = clients,
             onDismiss = { showCreateRuleDialog = false },
-            onAddRule = { client, serviceTitle, amount, frequency, autoCharge ->
-                viewModel.addAutomatedRule(client, serviceTitle, amount, frequency, autoCharge)
+            onAddRule = { client, serviceTitle, amountMinor, taxBps, frequency, autoCharge ->
+                viewModel.addAutomatedRule(client, serviceTitle, amountMinor, taxBps, frequency, autoCharge)
             }
         )
     }
 
-    // Runtime Backend API Key Dialog (ADMIN_API_KEY)
+    // Runtime Checkout Backend URL & ADMIN_API_KEY Dialog
     if (showKeyDialog) {
         BackendKeyDialog(
+            initialUrl = backendUrl,
+            hasSavedKey = hasBackendKey,
+            onTestUrl = { url, onResult ->
+                viewModel.testBackendUrl(url, onResult)
+            },
             onDismiss = {
                 showKeyDialog = false
             },
-            onSave = {
-                viewModel.saveBackendKey(it)
+            onSaveConfig = { url, apiKey ->
+                viewModel.saveBackendConfig(url, apiKey)
                 showKeyDialog = false
-                if (bookInitialPage != null && viewModel.isPayoutBackendConfigured) {
+                if (showPayoutPage && viewModel.isPayoutBackendConfigured) {
                     viewModel.refreshPayoutStatus()
+                }
+                if (showPontoPage && isBackendConfigured && viewModel.hasBackendKey.value) {
+                    viewModel.loadPontoData()
                 }
             }
         )

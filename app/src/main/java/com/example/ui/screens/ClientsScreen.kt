@@ -25,6 +25,7 @@ import com.example.data.model.PaymentTransaction
 import com.example.data.model.ProductService
 import com.example.ui.components.ClientDetailDialog
 import com.example.ui.theme.*
+import com.example.util.Money
 import java.util.Locale
 
 @Composable
@@ -177,9 +178,10 @@ fun ClientsScreen(
                                     (client.companyName.isNotBlank() && it.clientName.equals(client.companyName, ignoreCase = true)) ||
                                     it.clientName.equals(client.name, ignoreCase = true)
                         }
-                        val totalBilled = cInvoices.sumOf { it.totalAmount }
-                        val totalPaid = cInvoices.sumOf { it.amountPaid }
-                        val outstanding = (totalBilled - totalPaid).coerceAtLeast(0.0)
+                        val totalBilledMinor = cInvoices.sumOf { it.totalAmountMinor }
+                        val totalPaidMinor = cInvoices.sumOf { it.amountPaidMinor }
+                        val outstandingMinor = (totalBilledMinor - totalPaidMinor).coerceAtLeast(0L)
+                        val clientCurrency = Money.normalizeCurrency(client.currency)
 
                         Card(
                             modifier = Modifier
@@ -275,26 +277,27 @@ fun ClientsScreen(
                                     Column {
                                         Text("Total Billed", style = MaterialTheme.typography.labelSmall, color = SleekMutedText)
                                         Text(
-                                            text = "$${String.format(Locale.US, "%.2f", totalBilled)}",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, color = SleekForestGreen)
+                                            text = Money.format(totalBilledMinor, clientCurrency),
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, color = SleekForestGreen, fontFeatureSettings = "tnum")
                                         )
                                     }
 
                                     Column {
                                         Text("Collected", style = MaterialTheme.typography.labelSmall, color = SleekMutedText)
                                         Text(
-                                            text = "$${String.format(Locale.US, "%.2f", totalPaid)}",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, color = OistarsGreenSuccess)
+                                            text = Money.format(totalPaidMinor, clientCurrency),
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, color = OistarsGreenSuccess, fontFeatureSettings = "tnum")
                                         )
                                     }
 
                                     Column(horizontalAlignment = Alignment.End) {
                                         Text("Outstanding", style = MaterialTheme.typography.labelSmall, color = SleekMutedText)
                                         Text(
-                                            text = "$${String.format(Locale.US, "%.2f", outstanding)}",
+                                            text = Money.format(outstandingMinor, clientCurrency),
                                             style = MaterialTheme.typography.labelLarge.copy(
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (outstanding > 0) OistarsRedOverdue else SleekForestGreen
+                                                color = if (outstandingMinor > 0L) OistarsRedOverdue else SleekForestGreen,
+                                                fontFeatureSettings = "tnum"
                                             )
                                         )
                                     }
@@ -361,14 +364,15 @@ fun ClientsScreen(
 
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    text = "$${String.format(Locale.US, "%.2f", prod.unitPrice)}",
+                                    text = Money.format(prod.unitPriceMinor, prod.currency),
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = SleekForestGreen
+                                        color = SleekForestGreen,
+                                        fontFeatureSettings = "tnum"
                                     )
                                 )
                                 Text(
-                                    text = "per ${prod.unitType} (+${prod.defaultTaxRate}% tax)",
+                                    text = "per ${prod.unitType} (+${Money.formatTaxRateBps(prod.defaultTaxRateBps)}% tax)",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = SleekMutedText
                                 )

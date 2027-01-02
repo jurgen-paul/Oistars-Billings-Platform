@@ -28,6 +28,22 @@
 -keep class com.example.util.PayoutDestinationInfo { *; }
 -keep class com.example.util.PayoutScheduleInfo { *; }
 -keep class com.example.util.RecentPayoutItem { *; }
+-keep class com.example.util.BackendHealth { *; }
+-keep class com.example.util.CurrencyBalance { *; }
+-keep class com.example.util.StripeAccountBalance { *; }
+-keep class com.example.util.IngAccountBalance { *; }
+-keep class com.example.util.BalanceSourceResult { *; }
+-keep class com.example.util.BalancesSnapshot { *; }
+-keep class com.example.util.Ponto* { *; }
+-keep class com.example.util.BackupSnapshot { *; }
+-keep class com.example.util.RestoreSummary { *; }
+-keep class com.example.util.StripeCheckoutClient$CheckoutResult { *; }
+-keep class com.example.util.StripeCheckoutClient$PaymentLinkResult { *; }
+
+# --- ZXing QR generation ---
+-keep class com.google.zxing.qrcode.** { *; }
+-keep class com.google.zxing.common.** { *; }
+-dontwarn com.google.zxing.**
 
 # --- Room Database ---
 -keep class * extends androidx.room.RoomDatabase {

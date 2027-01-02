@@ -89,10 +89,11 @@ fun InvoiceItemRow(
                 verticalArrangement = Arrangement.Center
             ) {
                 Text(
-                    text = "$${String.format("%.2f", invoice.totalAmount)}",
+                    text = com.example.util.Money.format(invoice.totalAmountMinor, invoice.currency),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
+                        fontSize = 16.sp,
+                        fontFeatureSettings = "tnum"
                     ),
                     color = MaterialTheme.colorScheme.onSurface
                 )

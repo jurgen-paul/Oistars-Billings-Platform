@@ -31,7 +31,7 @@ data class PayoutScheduleInfo(
 
 data class RecentPayoutItem(
     val id: String,
-    val amount: Double,
+    val amountMinor: Long,
     val currency: String,
     val status: String,
     val arrivalDate: Long?
@@ -86,7 +86,7 @@ object StripePayoutClient {
         val baseUrl = normalizedBackendUrl()
             ?: return@withContext Result.failure(
                 IllegalStateException(
-                    "CHECKOUT_BACKEND_URL is not configured. See STRIPE_INTEGRATION_TODO.md."
+                    "CHECKOUT_BACKEND_URL is not configured. Tap the key icon to set your backend URL (see server/DEPLOY.md)."
                 )
             )
 
@@ -116,7 +116,7 @@ object StripePayoutClient {
         val baseUrl = normalizedBackendUrl()
             ?: return@withContext Result.failure(
                 IllegalStateException(
-                    "CHECKOUT_BACKEND_URL is not configured. See STRIPE_INTEGRATION_TODO.md."
+                    "CHECKOUT_BACKEND_URL is not configured. Tap the key icon to set your backend URL (see server/DEPLOY.md)."
                 )
             )
 
@@ -152,7 +152,7 @@ object StripePayoutClient {
         val baseUrl = normalizedBackendUrl()
             ?: return@withContext Result.failure(
                 IllegalStateException(
-                    "CHECKOUT_BACKEND_URL is not configured. See STRIPE_INTEGRATION_TODO.md."
+                    "CHECKOUT_BACKEND_URL is not configured. Tap the key icon to set your backend URL (see server/DEPLOY.md)."
                 )
             )
 
@@ -182,6 +182,8 @@ object StripePayoutClient {
         "DE" to "EUR", "FR" to "EUR", "NL" to "EUR", "IE" to "EUR",
         "ES" to "EUR", "IT" to "EUR", "BE" to "EUR", "AT" to "EUR",
         "PT" to "EUR", "FI" to "EUR", "LU" to "EUR", "GR" to "EUR",
+        "CY" to "EUR", "EE" to "EUR", "LT" to "EUR", "LV" to "EUR",
+        "MT" to "EUR", "SI" to "EUR", "SK" to "EUR",
         "GB" to "GBP", "CH" to "CHF", "SE" to "SEK", "NO" to "NOK",
         "DK" to "DKK", "PL" to "PLN"
     )
@@ -213,17 +215,29 @@ object StripePayoutClient {
         return IBAN_COUNTRY_CURRENCIES[country] ?: "EUR"
     }
 
+    fun allowedCurrenciesForIban(raw: String): List<String> {
+        val country = normalizeIban(raw).take(2)
+        val defaultCurrency = IBAN_COUNTRY_CURRENCIES[country] ?: return IBAN_COUNTRY_CURRENCIES.values.distinct()
+        return if (defaultCurrency == "EUR") listOf("EUR") else listOf(defaultCurrency, "EUR")
+    }
+
+    fun isSupportedIbanCountry(raw: String): Boolean {
+        val country = normalizeIban(raw).take(2)
+        return country.length == 2 && IBAN_COUNTRY_CURRENCIES.containsKey(country)
+    }
+
     suspend fun attachIbanDestination(
         iban: String,
         accountHolderName: String,
         currency: String,
         accountHolderType: String,
+        ownerEmail: String? = null,
         adminApiKeyOverride: String? = null
     ): Result<PayoutDestinationInfo> = withContext(Dispatchers.IO) {
         val baseUrl = normalizedBackendUrl()
             ?: return@withContext Result.failure(
                 IllegalStateException(
-                    "CHECKOUT_BACKEND_URL is not configured. See STRIPE_INTEGRATION_TODO.md."
+                    "CHECKOUT_BACKEND_URL is not configured. Tap the key icon to set your backend URL (see server/DEPLOY.md)."
                 )
             )
 
@@ -233,12 +247,26 @@ object StripePayoutClient {
                 IllegalArgumentException("Please enter a valid IBAN.")
             )
         }
+        val country = normalizedIban.take(2)
+        val allowedCurrencies = allowedCurrenciesForIban(normalizedIban)
+        val safeCurrency = currency.trim().uppercase()
+        if (safeCurrency !in allowedCurrencies) {
+            return@withContext Result.failure(
+                IllegalArgumentException(
+                    "Currency $safeCurrency does not match $country IBANs (use ${allowedCurrencies.joinToString(" or ")})."
+                )
+            )
+        }
 
         val payload = JSONObject().apply {
             put("iban", normalizedIban)
             put("accountHolderName", accountHolderName.trim())
-            put("currency", currency.trim().uppercase())
+            put("currency", safeCurrency)
             put("accountHolderType", accountHolderType.trim().lowercase())
+            val trimmedEmail = ownerEmail?.trim().orEmpty()
+            if (trimmedEmail.isNotEmpty()) {
+                put("email", trimmedEmail)
+            }
         }.toString()
 
         val requestBuilder = Request.Builder()
@@ -338,8 +366,12 @@ object StripePayoutClient {
                     add(
                         RecentPayoutItem(
                             id = p.optString("id"),
-                            amount = p.optDouble("amount", 0.0),
-                            currency = p.optString("currency", "USD"),
+                            amountMinor = if (p.has("amount_minor") && !p.isNull("amount_minor")) {
+                                p.optLong("amount_minor", 0L)
+                            } else {
+                                Math.round(p.optDouble("amount", 0.0) * 100.0)
+                            },
+                            currency = p.optString("currency", "EUR"),
                             status = p.optString("status", "pending"),
                             arrivalDate = if (p.has("arrival_date") && !p.isNull("arrival_date")) {
                                 p.optLong("arrival_date")

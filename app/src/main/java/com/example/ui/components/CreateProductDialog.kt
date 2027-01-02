@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
@@ -10,19 +11,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.example.util.Money
 
 @Composable
 fun CreateProductDialog(
+    defaultCurrency: String = "USD",
     onDismiss: () -> Unit,
-    onAddProduct: (title: String, description: String, price: Double, unitType: String, taxRate: Double) -> Unit
+    onAddProduct: (title: String, description: String, unitPriceMinor: Long, currency: String, unitType: String, taxRateBps: Int) -> Unit
 ) {
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var priceStr by remember { mutableStateOf("") }
     var unitType by remember { mutableStateOf("Month") }
-    var taxRateStr by remember { mutableStateOf("10.0") }
+    var taxRateStr by remember { mutableStateOf("10") }
+
+    val parsedPriceMinor = Money.parseMajorToMinor(priceStr, defaultCurrency)
+    val parsedTaxBps = Money.parseTaxRateToBps(taxRateStr)
+    val isValid = title.isNotBlank() && (parsedPriceMinor != null && parsedPriceMinor > 0L) && parsedTaxBps != null
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -85,7 +93,9 @@ fun CreateProductDialog(
                     OutlinedTextField(
                         value = priceStr,
                         onValueChange = { priceStr = it },
-                        label = { Text("Unit Price ($)") },
+                        label = { Text("Unit Price ($defaultCurrency)") },
+                        isError = priceStr.isNotEmpty() && (parsedPriceMinor == null || parsedPriceMinor <= 0L),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("product_price_input"),
@@ -96,6 +106,8 @@ fun CreateProductDialog(
                         value = taxRateStr,
                         onValueChange = { taxRateStr = it },
                         label = { Text("Tax Rate (%)") },
+                        isError = taxRateStr.isNotEmpty() && parsedTaxBps == null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("product_tax_input"),
@@ -123,12 +135,12 @@ fun CreateProductDialog(
 
                 Button(
                     onClick = {
-                        val price = priceStr.toDoubleOrNull() ?: 0.0
-                        val tax = taxRateStr.toDoubleOrNull() ?: 0.0
-                        onAddProduct(title, description, price, unitType, tax)
+                        val priceMinor = parsedPriceMinor ?: return@Button
+                        val taxBps = parsedTaxBps ?: return@Button
+                        onAddProduct(title, description, priceMinor, defaultCurrency, unitType, taxBps)
                         onDismiss()
                     },
-                    enabled = title.isNotBlank() && priceStr.isNotBlank(),
+                    enabled = isValid,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)

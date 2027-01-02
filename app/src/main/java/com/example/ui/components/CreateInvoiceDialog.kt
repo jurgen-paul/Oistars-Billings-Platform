@@ -3,55 +3,80 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.Client
 import com.example.data.model.ProductService
-import com.example.ui.theme.*
+import com.example.util.BillingIntervals
+import com.example.util.CalculatedLine
+import com.example.util.InvoiceCalculator
+import com.example.util.LineCalculationInput
+import com.example.util.Money
+import java.util.UUID
 
 private class EditableLineItem(
+    val key: String = UUID.randomUUID().toString(),
     initialProduct: ProductService? = null,
+    currency: String = "USD",
     initialTitle: String = initialProduct?.title ?: "",
-    initialUnitPrice: String = (initialProduct?.unitPrice ?: 100.0).toString(),
-    initialQty: String = "1.0",
-    initialTaxRate: String = (initialProduct?.defaultTaxRate ?: 10.0).toString()
+    initialUnitPrice: String = initialProduct?.let { Money.formatPlainMajor(it.unitPriceMinor, currency) } ?: "100.00",
+    initialQty: String = "1",
+    initialTaxRate: String = initialProduct?.let { Money.formatTaxRateBps(it.defaultTaxRateBps) } ?: "10"
 ) {
     var title by mutableStateOf(initialTitle)
     var unitPriceStr by mutableStateOf(initialUnitPrice)
     var quantityStr by mutableStateOf(initialQty)
     var taxRateStr by mutableStateOf(initialTaxRate)
 
-    val unitPrice: Double get() = unitPriceStr.toDoubleOrNull() ?: -1.0
-    val quantity: Double get() = quantityStr.toDoubleOrNull() ?: -1.0
-    val taxRate: Double get() = taxRateStr.toDoubleOrNull() ?: -1.0
+    fun unitPriceMinor(currency: String): Long? = Money.parseMajorToMinor(unitPriceStr, currency)
+    val quantityMilli: Long? get() = Money.parseQuantityToMilli(quantityStr)
+    val taxRateBps: Int? get() = Money.parseTaxRateToBps(taxRateStr)
 
     val isTitleValid: Boolean get() = title.isNotBlank()
-    val isUnitPriceValid: Boolean get() = unitPrice > 0
-    val isQuantityValid: Boolean get() = quantity > 0
-    val isTaxRateValid: Boolean get() = taxRate >= 0
+    fun isUnitPriceValid(currency: String): Boolean = (unitPriceMinor(currency) ?: 0L) > 0L
+    val isQuantityValid: Boolean get() = quantityMilli != null
+    val isTaxRateValid: Boolean get() = taxRateBps != null
 
-    val isValid: Boolean get() = isTitleValid && isUnitPriceValid && isQuantityValid && isTaxRateValid
+    fun isValid(currency: String): Boolean =
+        isTitleValid && isUnitPriceValid(currency) && isQuantityValid && isTaxRateValid
 
-    val subtotal: Double get() = if (isValid) unitPrice * quantity else 0.0
-    val taxAmount: Double get() = if (isValid) subtotal * (taxRate / 100.0) else 0.0
-    val total: Double get() = subtotal + taxAmount
+    fun toInputOrNull(currency: String): LineCalculationInput? {
+        val priceMinor = unitPriceMinor(currency)?.takeIf { it > 0L } ?: return null
+        val qty = quantityMilli ?: return null
+        val taxBps = taxRateBps ?: return null
+        if (title.isBlank()) return null
+        return LineCalculationInput(
+            title = title.trim(),
+            unitPriceMinor = priceMinor,
+            quantityMilli = qty,
+            taxRateBps = taxBps
+        )
+    }
+
+    fun calculate(currency: String): CalculatedLine? {
+        val input = toInputOrNull(currency) ?: return null
+        return InvoiceCalculator.calculateLine(input)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -59,68 +84,83 @@ private class EditableLineItem(
 fun CreateInvoiceDialog(
     clients: List<Client>,
     products: List<ProductService>,
+    defaultCurrency: String = "USD",
     onDismiss: () -> Unit,
     onCreateInvoice: (
         client: Client,
         dueDateDays: Int,
-        items: List<Pair<ProductService, Double>>,
+        lineInputs: List<LineCalculationInput>,
+        discountAmountMinor: Long,
         isRecurring: Boolean,
         recurringInterval: String,
         notes: String
     ) -> Unit
 ) {
-    // Mode toggle: Select Existing Client vs Create New Customer Inline
     var isNewCustomerMode by remember { mutableStateOf(clients.isEmpty()) }
 
-    // Selected existing client state
     var selectedClient by remember { mutableStateOf(clients.firstOrNull()) }
     var clientDropdownExpanded by remember { mutableStateOf(false) }
 
-    // New customer form state & validation
     var newCustomerName by remember { mutableStateOf("") }
     var newCustomerCompany by remember { mutableStateOf("") }
     var newCustomerEmail by remember { mutableStateOf("") }
     var newCustomerPhone by remember { mutableStateOf("") }
     var newCustomerAddress by remember { mutableStateOf("") }
+    var newCustomerCurrency by remember { mutableStateOf(Money.normalizeCurrency(defaultCurrency)) }
 
-    val emailPattern = remember { Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,6}\$") }
+    val activeCurrency = if (isNewCustomerMode) {
+        Money.normalizeCurrency(newCustomerCurrency)
+    } else {
+        Money.normalizeCurrency(selectedClient?.currency ?: defaultCurrency)
+    }
+
+    val emailPattern = remember { Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,24}$") }
     val isNewCustomerNameValid = newCustomerName.trim().length >= 2
     val isNewCustomerEmailValid = emailPattern.matches(newCustomerEmail.trim())
 
-    // Due date days validation
     var dueDateDaysStr by remember { mutableStateOf("14") }
     val dueDateDays = dueDateDaysStr.toIntOrNull() ?: -1
-    val isDueDateValid = dueDateDays > 0 && dueDateDays <= 365
+    val isDueDateValid = dueDateDays in 1..365
+
+    var discountStr by remember { mutableStateOf("") }
+    val parsedDiscountMinor = if (discountStr.isBlank()) 0L else Money.parseMajorToMinor(discountStr, activeCurrency)
+    val isDiscountValid = parsedDiscountMinor != null
 
     var notes by remember { mutableStateOf("") }
     var isRecurring by remember { mutableStateOf(false) }
     var recurringInterval by remember { mutableStateOf("Monthly") }
 
-    // Line items list with input validation per row
     val lineItems = remember {
         mutableStateListOf<EditableLineItem>().apply {
-            if (products.isNotEmpty()) {
-                add(EditableLineItem(products.first()))
+            val firstProduct = products.firstOrNull()
+            if (firstProduct != null) {
+                add(EditableLineItem(initialProduct = firstProduct, currency = activeCurrency))
             } else {
-                add(EditableLineItem(initialTitle = "Consulting Service", initialUnitPrice = "150.0"))
+                add(
+                    EditableLineItem(
+                        currency = activeCurrency,
+                        initialTitle = "Consulting Service",
+                        initialUnitPrice = Money.formatPlainMajor(15000L, activeCurrency)
+                    )
+                )
             }
         }
     }
 
-    // Totals calculations
-    val grandSubtotal = lineItems.sumOf { it.subtotal }
-    val grandTax = lineItems.sumOf { it.taxAmount }
-    val grandTotal = grandSubtotal + grandTax
+    val validLineInputs = lineItems.mapNotNull { it.toInputOrNull(activeCurrency) }
+    val areLineItemsValid = lineItems.isNotEmpty() && validLineInputs.size == lineItems.size
+    val summary = InvoiceCalculator.calculateInvoice(
+        inputs = validLineInputs,
+        discountAmountMinor = parsedDiscountMinor ?: 0L
+    )
 
-    // Overall Form Validation Check
     val isCustomerValid = if (isNewCustomerMode) {
         isNewCustomerNameValid && isNewCustomerEmailValid
     } else {
         selectedClient != null
     }
 
-    val areLineItemsValid = lineItems.isNotEmpty() && lineItems.all { it.isValid }
-    val isFormValid = isCustomerValid && isDueDateValid && areLineItemsValid
+    val isFormValid = isCustomerValid && isDueDateValid && isDiscountValid && areLineItemsValid
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -155,7 +195,7 @@ fun CreateInvoiceDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Default.ReceiptLong,
+                                imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary
                             )
@@ -167,12 +207,13 @@ fun CreateInvoiceDialog(
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 18.sp
-                                )
+                                ),
+                                color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
-                                text = "Sleek Billings & Input Validation",
+                                text = "Currency: $activeCurrency • Exact minor-unit totals",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = SleekMutedText
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -187,20 +228,20 @@ fun CreateInvoiceDialog(
 
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 12.dp),
-                    color = SleekBorderLight
+                    color = MaterialTheme.colorScheme.outlineVariant
                 )
 
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    // --- SECTION 1: CUSTOMER SELECTION & VALIDATION ---
+                    // --- SECTION 1: CUSTOMER SELECTION ---
                     item {
                         Card(
                             shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = SleekSurfaceContainer),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                            modifier = Modifier.border(1.dp, SleekBorderLight, RoundedCornerShape(20.dp))
+                            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp))
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Row(
@@ -235,21 +276,21 @@ fun CreateInvoiceDialog(
                                 Spacer(modifier = Modifier.height(10.dp))
 
                                 if (!isNewCustomerMode) {
-                                    // Existing Client Dropdown
                                     ExposedDropdownMenuBox(
                                         expanded = clientDropdownExpanded,
                                         onExpandedChange = { clientDropdownExpanded = !clientDropdownExpanded }
                                     ) {
                                         OutlinedTextField(
-                                            value = selectedClient?.let { "${it.name} (${it.companyName.ifBlank { "Individual" }})" }
-                                                ?: "Select Client",
+                                            value = selectedClient?.let {
+                                                "${it.name} (${it.companyName.ifBlank { "Individual" }}) • ${it.currency}"
+                                            } ?: "Select Client",
                                             onValueChange = {},
                                             readOnly = true,
                                             label = { Text("Select Client") },
                                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = clientDropdownExpanded) },
                                             isError = selectedClient == null,
                                             modifier = Modifier
-                                                .menuAnchor()
+                                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                                                 .fillMaxWidth()
                                                 .testTag("client_dropdown"),
                                             shape = RoundedCornerShape(14.dp)
@@ -261,7 +302,7 @@ fun CreateInvoiceDialog(
                                         ) {
                                             clients.forEach { client ->
                                                 DropdownMenuItem(
-                                                    text = { Text("${client.name} — ${client.companyName}") },
+                                                    text = { Text("${client.name} — ${client.companyName} (${client.currency})") },
                                                     onClick = {
                                                         selectedClient = client
                                                         clientDropdownExpanded = false
@@ -280,7 +321,6 @@ fun CreateInvoiceDialog(
                                         )
                                     }
                                 } else {
-                                    // New Customer Direct Input Fields with Validation
                                     OutlinedTextField(
                                         value = newCustomerName,
                                         onValueChange = { newCustomerName = it },
@@ -317,10 +357,11 @@ fun CreateInvoiceDialog(
                                         value = newCustomerEmail,
                                         onValueChange = { newCustomerEmail = it },
                                         label = { Text("Billing Email *") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                                         isError = newCustomerEmail.isNotEmpty() && !isNewCustomerEmailValid,
                                         supportingText = {
                                             if (newCustomerEmail.isNotEmpty() && !isNewCustomerEmailValid) {
-                                                Text("Enter a valid email address (e.g. client@company.com).", color = MaterialTheme.colorScheme.error)
+                                                Text("Enter a valid email address.", color = MaterialTheme.colorScheme.error)
                                             }
                                         },
                                         singleLine = true,
@@ -329,50 +370,121 @@ fun CreateInvoiceDialog(
                                             .fillMaxWidth()
                                             .testTag("new_customer_email_input")
                                     )
+
+                                    Spacer(modifier = Modifier.height(6.dp))
+
+                                    OutlinedTextField(
+                                        value = newCustomerPhone,
+                                        onValueChange = { newCustomerPhone = it },
+                                        label = { Text("Phone Number (Optional)") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("new_customer_phone_input")
+                                    )
+
+                                    Spacer(modifier = Modifier.height(6.dp))
+
+                                    OutlinedTextField(
+                                        value = newCustomerAddress,
+                                        onValueChange = { newCustomerAddress = it },
+                                        label = { Text("Billing Address (Optional)") },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("new_customer_address_input")
+                                    )
+
+                                    Spacer(modifier = Modifier.height(8.dp))
+
+                                    Text("Client Currency", style = MaterialTheme.typography.labelSmall)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(top = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Money.SUPPORTED_CURRENCIES.forEach { code ->
+                                            FilterChip(
+                                                selected = newCustomerCurrency == code,
+                                                onClick = { newCustomerCurrency = code },
+                                                label = { Text(code) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // --- SECTION 2: PAYMENT TERMS & DUE DATE VALIDATION ---
+                    // --- SECTION 2: PAYMENT TERMS & DISCOUNT ---
                     item {
                         Card(
                             shape = RoundedCornerShape(20.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                            modifier = Modifier.border(1.dp, SleekBorderLight, RoundedCornerShape(20.dp))
+                            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp))
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Text(
-                                    text = "2. Payment Terms",
+                                    text = "2. Payment Terms & Discount",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                                 )
 
                                 Spacer(modifier = Modifier.height(10.dp))
 
-                                OutlinedTextField(
-                                    value = dueDateDaysStr,
-                                    onValueChange = { dueDateDaysStr = it },
-                                    label = { Text("Payment Terms (Days) *") },
-                                    isError = !isDueDateValid,
-                                    supportingText = {
-                                        if (!isDueDateValid) {
-                                            Text("Days must be a positive integer (1 to 365).", color = MaterialTheme.colorScheme.error)
-                                        } else {
-                                            Text("Invoice due date will be set ${dueDateDays} days from today.")
-                                        }
-                                    },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("due_date_days_input")
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = dueDateDaysStr,
+                                        onValueChange = { dueDateDaysStr = it },
+                                        label = { Text("Due Days *") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        isError = !isDueDateValid,
+                                        supportingText = {
+                                            if (!isDueDateValid) {
+                                                Text("1–365 days", color = MaterialTheme.colorScheme.error)
+                                            } else {
+                                                Text("Due in $dueDateDays days")
+                                            }
+                                        },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("due_date_days_input")
+                                    )
+
+                                    OutlinedTextField(
+                                        value = discountStr,
+                                        onValueChange = { discountStr = it },
+                                        label = { Text("Discount ($activeCurrency)") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        isError = !isDiscountValid,
+                                        supportingText = {
+                                            if (!isDiscountValid) {
+                                                Text("Invalid amount", color = MaterialTheme.colorScheme.error)
+                                            } else {
+                                                Text("Optional")
+                                            }
+                                        },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("invoice_discount_input")
+                                    )
+                                }
                             }
                         }
                     }
 
-                    // --- SECTION 3: LINE ITEMS & AMOUNT VALIDATION ---
+                    // --- SECTION 3: LINE ITEMS ---
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -386,15 +498,24 @@ fun CreateInvoiceDialog(
 
                             Button(
                                 onClick = {
-                                    if (products.isNotEmpty()) {
-                                        lineItems.add(EditableLineItem(products.first()))
+                                    val first = products.firstOrNull()
+                                    if (first != null) {
+                                        lineItems.add(EditableLineItem(initialProduct = first, currency = activeCurrency))
                                     } else {
-                                        lineItems.add(EditableLineItem(initialTitle = "Custom Item", initialUnitPrice = "50.0"))
+                                        lineItems.add(
+                                            EditableLineItem(
+                                                currency = activeCurrency,
+                                                initialTitle = "Custom Item",
+                                                initialUnitPrice = Money.formatPlainMajor(5000L, activeCurrency)
+                                            )
+                                        )
                                     }
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                                modifier = Modifier.testTag("add_line_item_button")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("add_line_item_button")
                             ) {
                                 Icon(imageVector = Icons.Default.Add, contentDescription = "Add", tint = MaterialTheme.colorScheme.primary)
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -403,14 +524,19 @@ fun CreateInvoiceDialog(
                         }
                     }
 
-                    itemsIndexed(lineItems) { index, item ->
+                    itemsIndexed(items = lineItems, key = { _, item -> item.key }) { index, item ->
+                        val calculated = item.calculate(activeCurrency)
                         Card(
                             shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = SleekSurfaceContainer),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, if (!item.isValid) SleekAlertRed else SleekBorderLight, RoundedCornerShape(16.dp))
+                                .border(
+                                    1.dp,
+                                    if (!item.isValid(activeCurrency)) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant,
+                                    RoundedCornerShape(16.dp)
+                                )
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Row(
@@ -427,7 +553,7 @@ fun CreateInvoiceDialog(
                                     if (lineItems.size > 1) {
                                         IconButton(
                                             onClick = { lineItems.removeAt(index) },
-                                            modifier = Modifier.size(28.dp)
+                                            modifier = Modifier.testTag("remove_line_item_$index")
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Delete,
@@ -440,7 +566,6 @@ fun CreateInvoiceDialog(
 
                                 Spacer(modifier = Modifier.height(6.dp))
 
-                                // Item Title Input
                                 OutlinedTextField(
                                     value = item.title,
                                     onValueChange = { item.title = it },
@@ -455,7 +580,6 @@ fun CreateInvoiceDialog(
 
                                 Spacer(modifier = Modifier.height(8.dp))
 
-                                // Unit Price, Quantity & Tax Inputs with Amount Validation
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -463,12 +587,13 @@ fun CreateInvoiceDialog(
                                     OutlinedTextField(
                                         value = item.unitPriceStr,
                                         onValueChange = { item.unitPriceStr = it },
-                                        label = { Text("Price ($) *") },
-                                        isError = !item.isUnitPriceValid,
+                                        label = { Text("Price ($activeCurrency) *") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        isError = !item.isUnitPriceValid(activeCurrency),
                                         singleLine = true,
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
-                                            .weight(1f)
+                                            .weight(1.1f)
                                             .testTag("item_price_input_$index")
                                     )
 
@@ -476,30 +601,32 @@ fun CreateInvoiceDialog(
                                         value = item.quantityStr,
                                         onValueChange = { item.quantityStr = it },
                                         label = { Text("Qty *") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         isError = !item.isQuantityValid,
                                         singleLine = true,
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
-                                            .weight(0.8f)
+                                            .weight(0.75f)
                                             .testTag("item_qty_input_$index")
                                     )
 
                                     OutlinedTextField(
                                         value = item.taxRateStr,
                                         onValueChange = { item.taxRateStr = it },
-                                        label = { Text("Tax (%) *") },
+                                        label = { Text("Tax % *") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         isError = !item.isTaxRateValid,
                                         singleLine = true,
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
-                                            .weight(0.8f)
+                                            .weight(0.75f)
                                             .testTag("item_tax_input_$index")
                                     )
                                 }
 
-                                if (!item.isValid) {
+                                if (calculated == null) {
                                     Text(
-                                        text = "Please enter valid title, positive unit price, and positive quantity.",
+                                        text = "Enter a title, positive price/quantity, and tax rate between 0% and 100%.",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.error,
                                         modifier = Modifier.padding(top = 4.dp)
@@ -512,9 +639,12 @@ fun CreateInvoiceDialog(
                                         horizontalArrangement = Arrangement.End
                                     ) {
                                         Text(
-                                            text = "Item Total: $${String.format("%.2f", item.total)}",
-                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                                            color = SleekForestGreen
+                                            text = "Item Total: ${Money.format(calculated.totalPriceMinor, activeCurrency)}",
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = MaterialTheme.colorScheme.primary
                                         )
                                     }
                                 }
@@ -522,7 +652,7 @@ fun CreateInvoiceDialog(
                         }
                     }
 
-                    // --- SECTION 4: LIVE CALCULATED BILLING SUMMARY ---
+                    // --- SECTION 4: LIVE CALCULATED SUMMARY ---
                     item {
                         Card(
                             shape = RoundedCornerShape(20.dp),
@@ -534,7 +664,7 @@ fun CreateInvoiceDialog(
                                     text = "Live Billing Summary",
                                     style = MaterialTheme.typography.titleSmall.copy(
                                         fontWeight = FontWeight.Bold,
-                                        color = SleekOnSageContainer
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                 )
 
@@ -544,21 +674,31 @@ fun CreateInvoiceDialog(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text("Subtotal:", style = MaterialTheme.typography.bodyMedium, color = SleekOnSageContainer.copy(alpha = 0.8f))
-                                    Text("$${String.format("%.2f", grandSubtotal)}", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold), color = SleekOnSageContainer)
+                                    Text("Subtotal:", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                                    Text(Money.format(summary.subtotalMinor, activeCurrency), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onPrimaryContainer)
                                 }
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text("Estimated Tax:", style = MaterialTheme.typography.bodyMedium, color = SleekOnSageContainer.copy(alpha = 0.8f))
-                                    Text("$${String.format("%.2f", grandTax)}", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold), color = SleekOnSageContainer)
+                                    Text("Estimated Tax:", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                                    Text(Money.format(summary.taxAmountMinor, activeCurrency), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                }
+
+                                if (summary.discountAmountMinor > 0L) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("Discount:", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                                        Text("-${Money.format(summary.discountAmountMinor, activeCurrency)}", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.primary)
+                                    }
                                 }
 
                                 HorizontalDivider(
                                     modifier = Modifier.padding(vertical = 8.dp),
-                                    color = SleekForestGreen.copy(alpha = 0.3f)
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.25f)
                                 )
 
                                 Row(
@@ -567,17 +707,18 @@ fun CreateInvoiceDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        "Total Amount Payable:",
+                                        "Total Payable:",
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = SleekOnSageContainer
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                     Text(
-                                        "$${String.format("%.2f", grandTotal)}",
+                                        Money.format(summary.totalAmountMinor, activeCurrency),
                                         style = MaterialTheme.typography.titleLarge.copy(
                                             fontWeight = FontWeight.ExtraBold,
                                             fontSize = 20.sp,
-                                            color = SleekForestGreen
-                                        )
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = MaterialTheme.colorScheme.primary
                                     )
                                 }
                             }
@@ -590,7 +731,7 @@ fun CreateInvoiceDialog(
                             shape = RoundedCornerShape(20.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                            modifier = Modifier.border(1.dp, SleekBorderLight, RoundedCornerShape(20.dp))
+                            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp))
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Row(
@@ -600,7 +741,7 @@ fun CreateInvoiceDialog(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text("Automated Recurring Schedule", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
-                                        Text("Auto-generate next invoice on recurring cadence", style = MaterialTheme.typography.labelSmall, color = SleekMutedText)
+                                        Text("Auto-generate next invoice on recurring cadence", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     Switch(
                                         checked = isRecurring,
@@ -610,15 +751,19 @@ fun CreateInvoiceDialog(
                                 }
 
                                 AnimatedVisibility(visible = isRecurring) {
-                                    Column(modifier = Modifier.padding(top = 10.dp)) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            listOf("Weekly", "Bi-weekly", "Monthly", "Annual").forEach { interval ->
-                                                FilterChip(
-                                                    selected = recurringInterval == interval,
-                                                    onClick = { recurringInterval = interval },
-                                                    label = { Text(interval) }
-                                                )
-                                            }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(top = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        BillingIntervals.CHECKOUT_SUPPORTED.forEach { interval ->
+                                            FilterChip(
+                                                selected = recurringInterval == interval,
+                                                onClick = { recurringInterval = interval },
+                                                label = { Text(interval) }
+                                            )
                                         }
                                     }
                                 }
@@ -642,7 +787,6 @@ fun CreateInvoiceDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Validation status feedback banner if invalid
                 if (!isFormValid) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -671,7 +815,6 @@ fun CreateInvoiceDialog(
                     }
                 }
 
-                // Submit Action Button
                 Button(
                     onClick = {
                         if (!isFormValid) return@Button
@@ -683,27 +826,18 @@ fun CreateInvoiceDialog(
                                 companyName = newCustomerCompany.trim(),
                                 email = newCustomerEmail.trim(),
                                 phone = newCustomerPhone.trim(),
-                                address = newCustomerAddress.trim()
+                                address = newCustomerAddress.trim(),
+                                currency = activeCurrency
                             )
                         } else {
                             selectedClient ?: return@Button
                         }
 
-                        val mappedItems = lineItems.map { item ->
-                            ProductService(
-                                id = 0L,
-                                title = item.title.trim(),
-                                description = "",
-                                unitPrice = item.unitPrice,
-                                unitType = "Item",
-                                defaultTaxRate = item.taxRate
-                            ) to item.quantity
-                        }
-
                         onCreateInvoice(
                             targetClient,
                             dueDateDays,
-                            mappedItems,
+                            validLineInputs,
+                            summary.discountAmountMinor,
                             isRecurring,
                             recurringInterval,
                             notes
@@ -720,7 +854,7 @@ fun CreateInvoiceDialog(
                     Icon(imageVector = Icons.Default.Check, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Generate & Issue Invoice ($${String.format("%.2f", grandTotal)})",
+                        text = "Generate & Issue (${Money.format(summary.totalAmountMinor, activeCurrency)})",
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp
                     )
@@ -729,4 +863,3 @@ fun CreateInvoiceDialog(
         }
     }
 }
-

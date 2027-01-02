@@ -1,0 +1,8 @@
+{
+  "servers": {
+    "google-pay-wallet-developer": {
+      "type": "http",
+      "url": "https://paydeveloper.googleapis.com/mcp"
+    }
+  }
+}

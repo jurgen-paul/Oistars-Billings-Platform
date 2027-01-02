@@ -47,3 +47,10 @@ val OnSurfaceDark = Color(0xFFE2E3DE)
 val BackgroundDark = Color(0xFF111411)
 val OnBackgroundDark = Color(0xFFE2E3DE)
 
+// Easy Payouts Destination Palette
+val EasyPayoutForest = Color(0xFF123B34)
+val EasyPayoutForestLight = Color(0xFF1C564C)
+val EasyPayoutIvory = Color(0xFFF5F5EF)
+val EasyPayoutMint = Color(0xFFD5EDE6)
+val EasyPayoutOnForest = Color(0xFFF5F5EF)
+val EasyPayoutBorder = Color(0xFFDCE3DA)

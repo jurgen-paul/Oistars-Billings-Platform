@@ -21,3 +21,4 @@ server/.payout-account.json
 debug.keystore
 server/.invoices.json
 server/.invoices.json.tmp
+server/node_modules/
